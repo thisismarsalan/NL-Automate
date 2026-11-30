@@ -880,7 +880,7 @@ export function BannerStudio() {
                     </div>
                     {aiConfigured === false ? (
                       <p className="mt-2 text-[11px] leading-relaxed text-slate-500">
-                        Set <code className="rounded bg-slate-100 px-1">OPENAI_API_KEY</code> in Vercel →
+                        Set <code className="rounded bg-slate-100 px-1">GEMINI_API_KEY</code> in Vercel →
                         Project → Settings → Environment Variables to enable. Until then: copy the prompt
                         into Midjourney / DALL·E / Canva, then upload the result above.
                       </p>
