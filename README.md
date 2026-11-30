@@ -27,25 +27,60 @@ Live: **https://tcs-nl-automate.vercel.app**
 
 ## Banner Studio (`/banners`)
 
-Turns a product spreadsheet into a finished newsletter's imagery. Built around the
-designer's real weekly workflow.
+Turns the weekly planning sheet into a finished newsletter's imagery. Built around
+the designer's real workflow.
 
-**Flow:** upload Excel → map columns → pick products → choose theme → export.
+**Flow:** upload sheet → pick the issue → products are fetched from the store →
+review → theme + hero → export.
 
 | Banner | Size | Notes |
 | --- | --- | --- |
-| Hero | **1600×883** | Collage mode (products right) or full-bleed photo mode |
+| Hero | **1600×883** | Generative image, full bleed, headline overlaid (left or right) |
 | Body | **1600×729** | 50/50 split, image side **alternates** each row |
-| Section header | 1600×729 | Optional centred serif italic divider |
+| Section header | 1600×729 | Optional centred serif italic divider; several are spread evenly over the body sequence |
+
+### Two sheet layouts
+
+The sheet type is detected from the headers and can be switched in the UI.
+
+**Campaign plan** (one row per issue) — the planner's format:
+
+| Column | Becomes |
+| --- | --- |
+| `Main Heading` | hero headline |
+| `Newsletter Content` (`Step 1: …`) | section headers, one per line — **off by default**, toggle on |
+| `High Product Links` | body banners, in order |
+| `Low Product Links` | spare pool, one click to add as a body banner |
+
+Only product *page* links are needed. Each is resolved through the store's public
+Shopify Ajax endpoint (`<product url>.js`) on the server — name, price
+(`price / 100` = the number on the badge, e.g. `1900` → `$19`) and the CDN image
+(`&width=1600` for a crisp 800px panel at 2×). Dead links are listed in red and
+never fail the batch. Hosts are allow-listed (`sentimentsexpress.com`), so the
+endpoint cannot be used as an open proxy.
+
+**Product list** (one row per product) — headers are auto-detected (`name` /
+`price` / `image URL` / `link`) and correctable from dropdowns.
 
 - **Spreadsheets:** `.xlsx`, `.xls`, `.xlsm`, `.csv`, `.tsv`, `.ods` — parsed
-  in-browser with SheetJS. Nothing is uploaded anywhere.
-- **Column mapper:** headers are auto-detected (`name` / `price` / `image URL` /
-  `link`) and correctable from dropdowns, so any sheet layout works.
+  in-browser with SheetJS. The file itself is never uploaded.
+- **Hero image:** upload one you generated elsewhere, or generate in-app when
+  `OPENAI_API_KEY` is set (see below). A starter prompt is written from the
+  headline and theme, with the subject pushed to the side opposite the text.
 - **Themes:** `TCS Signature` and `Blush Bloom` are transcribed from the
   existing newsletters (cream `#F7EDE3` + deep red `#8E1F2B`; blush `#FDF0EE` +
   fuchsia `#E24C7A`), plus `Emerald Luxe` and `Midnight Gold`.
 - **Export:** SVG per banner or zipped, PNG at exact pixel size or zipped.
+  Files are numbered in newsletter order: `01-hero-1600x883`,
+  `02-section-…-1600x729`, `03-<product>-1600x729`, …
+
+### Optional: in-app hero generation
+
+Set `OPENAI_API_KEY` (Vercel → Project → Settings → Environment Variables) and
+the **Generate hero** button activates. Without it the button explains what to
+do and the **Copy prompt** path (Midjourney / DALL·E / Canva → upload) works
+today. `HERO_IMAGE_MODEL` overrides the model (`gpt-image-1` by default). The
+key is read only inside the server route.
 
 ### Why SVG is the interchange format
 
@@ -63,27 +98,41 @@ needs its own OAuth app. SVG solves both without credentials:
 > name. Install both (free on Google Fonts) before importing into Figma, or
 > Figma will substitute.
 
-### Banner API
+### Banner APIs
 
 ```jsonc
-// POST /api/banners
+// POST /api/products/resolve — product links → name / price / image
+{ "urls": ["https://int.sentimentsexpress.com/en-pk/products/three-milk-cake-2-5-lbs"] }
+// → { count, ok, failed, resolved: [{ url, ok, product: { id, name, price, imageUrl, link }, error? }] }
+```
+
+```jsonc
+// POST /api/banners — products → the full ordered banner set
 {
-  "themeId": "tcs-signature",
-  "heroMode": "collage",            // or "photo"
-  "hero": { "headline": "She Said Yes!", "subheadline": "", "cta": "Gift Now" },
-  "includeSection": true,
-  "sectionText": "Make the Bride-To-Be Feel Special!",
+  "themeId": "blush-bloom",
+  "heroMode": "photo",              // or "collage"
+  "heroImage": "https://…/hero.jpg", // or a data: URL
+  "heroTextSide": "right",          // headline side in photo mode
+  "hero": { "headline": "No Occasion? Send the gift anyway", "subheadline": "", "cta": "Shop Now" },
+  "sections": ["No reason needed to spread happiness.", "Surprise them just because."],
   "products": [
-    { "id": "p1", "name": "The Wedding Vows Basket", "price": "68",
-      "imageUrl": "https://…/a.jpg", "inBody": true, "inHero": true }
+    { "id": "p1", "name": "Three Milk Cake - 2.5 LBS", "price": "19",
+      "imageUrl": "https://…/a.jpg", "inBody": true, "inHero": false }
   ]
 }
 // → { theme, count, banners: [{ id, kind, label, width, height, svg, fileBase }] }
 ```
 
-Returns `422` when no product has `inBody: true`, `400` on malformed JSON.
-This is the headless equivalent of the UI — call it from a script to generate a
-week's banners without opening the browser.
+```jsonc
+// GET  /api/hero-image → { configured: boolean }
+// POST /api/hero-image { prompt } → { image, revisedPrompt, model }   // 501 without OPENAI_API_KEY
+```
+
+`/api/banners` returns `422` when no product has `inBody: true`, `400` on
+malformed JSON. `includeSection` + `sectionText` are still accepted as the
+single-header form of `sections`. These routes are the headless equivalent of
+the UI — call them from a script to generate a week's banners without opening
+the browser.
 
 ## Getting started
 
@@ -107,7 +156,9 @@ src/
     campaigns/page.tsx        Campaign list
     subscribers/page.tsx      Audience list
     api/render/route.ts       POST blocks → email HTML
-    api/banners/route.ts      POST products → banner SVGs
+    api/banners/route.ts      POST products → ordered banner SVGs
+    api/products/resolve/route.ts  POST product links → name/price/image (Shopify .js)
+    api/hero-image/route.ts   GET configured? · POST prompt → generated hero image
     api/campaigns/route.ts    GET / POST campaigns
     api/subscribers/route.ts  GET / POST subscribers
   components/
@@ -115,17 +166,20 @@ src/
     ui.tsx                    Button, Card, Badge, StatCard, Input, EmptyState
     NewsletterPreview.tsx     Live canvas renderer
     editor/NewsletterEditor.tsx  Editor state + toolbars + inspector
-    banners/BannerStudio.tsx  Upload → map → design → export
+    banners/BannerStudio.tsx  Sheet → issue → resolve → design → export
   lib/
     types.ts                  Shared domain types
     blocks.ts                 Block registry + inspector field map
     templates.ts              Starter template catalogue
     render-html.ts            Blocks → email-safe HTML (the export core)
     sample-data.ts            Seed campaigns/subscribers
-    banners/types.ts          Product, BannerTheme, canvas dimensions
+    banners/types.ts          Product, CampaignIssue, BannerTheme, canvas dimensions
     banners/themes.ts         Theme presets (transcribed from real designs)
     banners/svg.ts            Pure SVG generators — hero / body / section
-    banners/excel.ts          SheetJS parsing + column auto-detection
+    banners/assemble.ts       Products → ordered banner set (shared by UI + API)
+    banners/excel.ts          SheetJS parsing, product-list + campaign-sheet detection
+    banners/shopify.ts        Allow-listed Shopify .js resolver, price/image normalisation
+    banners/hero-prompt.ts    Starter prompt for the generative hero
     banners/export.ts         PNG rasterisation, font/image inlining, ZIP
     banners/sample.ts         Demo catalogue
 ```

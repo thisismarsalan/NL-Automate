@@ -1,4 +1,4 @@
-import type { Product } from "./types";
+import type { CampaignIssue, Product } from "./types";
 
 /**
  * Excel / CSV parsing. SheetJS is imported lazily so the ~400 KB parser only
@@ -61,6 +61,10 @@ export async function parseSpreadsheet(
   return { rows: normalised, headers, sheetName };
 }
 
+/* ------------------------------------------------------------------ */
+/* Product list sheet — one row per product                            */
+/* ------------------------------------------------------------------ */
+
 export interface ColumnMap {
   name: string;
   price: string;
@@ -100,10 +104,103 @@ export function toProducts(rows: RawRow[], map: ColumnMap): Product[] {
       link,
       inBody: true,
       inHero: false,
+      source: "manual",
     });
   });
 
   return result;
+}
+
+/* ------------------------------------------------------------------ */
+/* Campaign planning sheet — one row per newsletter issue              */
+/* ------------------------------------------------------------------ */
+
+export interface CampaignColumnMap {
+  date: string;
+  day: string;
+  heading: string;
+  content: string;
+  high: string;
+  low: string;
+}
+
+/**
+ * Matches the planner's headers:
+ * Date · Day · Main Heading · Newsletter Content · High Product Links · Low Product Links
+ */
+export function guessCampaignColumns(headers: string[]): CampaignColumnMap {
+  const find = (patterns: RegExp[], fallback = "") =>
+    headers.find((h) => patterns.some((re) => re.test(h))) ?? fallback;
+
+  return {
+    date: find([/^date$/i, /date/i]),
+    day: find([/^day$/i, /^weekday$/i, /\bday\b/i]),
+    heading: find([/main\s*heading/i, /heading/i, /subject/i, /headline/i]),
+    content: find([/newsletter\s*content/i, /\bcontent\b/i, /sections?/i, /\bsteps?\b/i]),
+    high: find([/high.*link/i, /^high\b/i, /primary.*link/i]),
+    low: find([/low.*link/i, /^low\b/i, /secondary.*link/i, /spare/i, /backup/i]),
+  };
+}
+
+export type SheetMode = "campaign" | "products";
+
+/** A sheet is a campaign plan when it has both a heading column and a high-links column. */
+export function detectSheetMode(headers: string[]): SheetMode {
+  const columns = guessCampaignColumns(headers);
+  return columns.heading && columns.high ? "campaign" : "products";
+}
+
+const URL_PATTERN = /https?:\/\/[^\s<>"'()]+/g;
+
+/** Pulls every URL out of a multi-line cell, de-duplicated, trailing punctuation trimmed. */
+export function splitLinks(cell: string): string[] {
+  const links: string[] = [];
+  for (const match of (cell ?? "").match(URL_PATTERN) ?? []) {
+    const url = match.replace(/[),.;!?]+$/, "");
+    if (url && !links.includes(url)) links.push(url);
+  }
+  return links;
+}
+
+const PRODUCT_LINK = /\/products\/[^/]+/i;
+
+/** Only product pages can be resolved — collection/blog links in the cell are ignored. */
+export function productLinks(cell: string): string[] {
+  return splitLinks(cell).filter((url) => PRODUCT_LINK.test(url));
+}
+
+/** "Step 1: A Sweet Surprise…" → "A Sweet Surprise…". Empty lines are dropped. */
+export function extractSteps(cell: string): string[] {
+  return (cell ?? "")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line) => line.replace(/^step\s*\d+\s*[:.)-]\s*/i, "").trim())
+    .filter(Boolean);
+}
+
+export function toIssues(rows: RawRow[], map: CampaignColumnMap): CampaignIssue[] {
+  const issues: CampaignIssue[] = [];
+
+  rows.forEach((row, index) => {
+    const heading = (row[map.heading] ?? "").toString().trim();
+    const highLinks = productLinks(row[map.high] ?? "");
+    const lowLinks = productLinks(row[map.low] ?? "");
+
+    if (!heading && highLinks.length === 0) return;
+
+    issues.push({
+      id: `issue-${index}`,
+      date: (row[map.date] ?? "").toString().trim(),
+      day: (row[map.day] ?? "").toString().trim(),
+      heading,
+      steps: extractSteps(row[map.content] ?? ""),
+      highLinks,
+      lowLinks,
+    });
+  });
+
+  return issues;
 }
 
 function hashCode(value: string): number {

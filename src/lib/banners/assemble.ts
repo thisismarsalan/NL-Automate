@@ -1,0 +1,123 @@
+import type { HeroContent } from "./svg";
+import {
+  bodyBannerSvg,
+  heroCollageSvg,
+  heroPhotoSvg,
+  sectionBannerSvg,
+  slugify,
+} from "./svg";
+import { getTheme } from "./themes";
+import type { HeroMode, HeroTextSide, Product } from "./types";
+import {
+  BODY_HEIGHT,
+  BODY_WIDTH,
+  HERO_HEIGHT,
+  HERO_WIDTH,
+} from "./types";
+
+/**
+ * Single source of truth for "products → ordered banner set". Used by the
+ * Banner Studio UI (live preview) and POST /api/banners (headless) so the two
+ * can never drift.
+ */
+
+export interface BannerSpec {
+  id: string;
+  kind: "hero" | "section" | "body";
+  label: string;
+  width: number;
+  height: number;
+  svg: string;
+  fileBase: string;
+}
+
+export interface BannerRequest {
+  products: Product[];
+  themeId: string;
+  heroMode: HeroMode;
+  hero: HeroContent;
+  heroImage?: string;
+  /** Which side the headline sits on in photo mode. Defaults to "right". */
+  heroTextSide?: HeroTextSide;
+  /**
+   * Section header copy, in order. Headers are spread evenly across the body
+   * sequence (3 headers over 6 products → before #1, #3, #5) so the finished
+   * newsletter reads header · product · product · header · …
+   */
+  sections?: string[];
+}
+
+const pad = (n: number) => String(n).padStart(2, "0");
+
+export function buildBannerSet(request: BannerRequest): BannerSpec[] {
+  const theme = getTheme(request.themeId);
+  const body = request.products.filter((p) => p && p.inBody);
+  const heroProducts = request.products.filter((p) => p && p.inHero);
+  const sections = (request.sections ?? [])
+    .map((s) => (s ?? "").trim())
+    .filter(Boolean);
+
+  const list: BannerSpec[] = [];
+
+  list.push({
+    id: "hero",
+    kind: "hero",
+    label: `Hero · ${HERO_WIDTH}×${HERO_HEIGHT}`,
+    width: HERO_WIDTH,
+    height: HERO_HEIGHT,
+    svg:
+      request.heroMode === "photo"
+        ? heroPhotoSvg(
+            request.heroImage || heroProducts[0]?.imageUrl || "",
+            theme,
+            request.hero,
+            request.heroTextSide ?? "right"
+          )
+        : heroCollageSvg(heroProducts, theme, request.hero),
+    fileBase: "01-hero-1600x883",
+  });
+
+  let index = 2;
+  const slotOf = (sectionIndex: number, bodyCount: number) =>
+    Math.floor((sectionIndex * bodyCount) / Math.max(1, sections.length));
+
+  const pushSection = (text: string, sectionIndex: number) => {
+    list.push({
+      id: `section-${sectionIndex}`,
+      kind: "section",
+      label: `Section header · ${BODY_WIDTH}×${BODY_HEIGHT}`,
+      width: BODY_WIDTH,
+      height: BODY_HEIGHT,
+      svg: sectionBannerSvg(text, theme),
+      fileBase: `${pad(index)}-section-${slugify(text)}-1600x729`,
+    });
+    index += 1;
+  };
+
+  body.forEach((product, i) => {
+    if (sections.length > 0) {
+      sections.forEach((text, s) => {
+        if (slotOf(s, body.length) === i) pushSection(text, s);
+      });
+    }
+    list.push({
+      id: `body-${product.id ?? i}`,
+      kind: "body",
+      label: `${product.name} · ${BODY_WIDTH}×${BODY_HEIGHT}`,
+      width: BODY_WIDTH,
+      height: BODY_HEIGHT,
+      svg: bodyBannerSvg(product, theme, i % 2 === 0),
+      fileBase: `${pad(index)}-${slugify(product.name)}-1600x729`,
+    });
+    index += 1;
+  });
+
+  // More headers than products: the remainder goes after the last product.
+  if (sections.length > 0) {
+    sections.forEach((text, s) => {
+      if (slotOf(s, body.length) >= body.length) pushSection(text, s);
+    });
+  }
+
+  return list;
+}

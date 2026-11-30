@@ -1,4 +1,4 @@
-import type { BannerTheme, Product } from "./types";
+import type { BannerTheme, HeroTextSide, Product } from "./types";
 import { BODY_HEIGHT, BODY_WIDTH, HERO_HEIGHT, HERO_WIDTH } from "./types";
 
 /**
@@ -272,10 +272,13 @@ export function heroCollageSvg(
 export function heroPhotoSvg(
   imageUrl: string,
   theme: BannerTheme,
-  content: HeroContent
+  content: HeroContent,
+  textSide: HeroTextSide = "right"
 ): string {
+  const right = textSide === "right";
+  // Shade darkens toward whichever side the headline sits on.
   const defs = `
-  <linearGradient id="heroShade" x1="0" y1="0" x2="1" y2="0">
+  <linearGradient id="heroShade" x1="${right ? 0 : 1}" y1="0" x2="${right ? 1 : 0}" y2="0">
     <stop offset="0%" stop-color="#000000" stop-opacity="0"/>
     <stop offset="45%" stop-color="#000000" stop-opacity="0.30"/>
     <stop offset="100%" stop-color="#000000" stop-opacity="0.72"/>
@@ -292,26 +295,48 @@ export function heroPhotoSvg(
     `<rect width="${HERO_WIDTH}" height="${HERO_HEIGHT}" fill="url(#heroShade)"/>`
   );
 
+  const textX = right ? HERO_WIDTH - 110 : 110;
+  const anchor = right ? "end" : "start";
+
   const headlineLines = wrapText(content.headline, 620, 84);
   const lineH = 84 * 1.1;
-  let baseline = HERO_HEIGHT / 2 - (headlineLines.length * lineH) / 2 + 84 * 0.8;
+  const blockH =
+    headlineLines.length * lineH +
+    (content.subheadline ? wrapText(content.subheadline, 600, 30).length * 30 * 1.4 : 0) +
+    (content.cta ? 26 + 64 : 0);
+  let baseline = HERO_HEIGHT / 2 - blockH / 2 + 84 * 0.8;
 
   parts.push(
-    `<text font-family="${theme.headlineFont}" font-style="italic" font-size="84" font-weight="700" fill="#FFFFFF" text-anchor="end">`
+    `<text font-family="${theme.headlineFont}" font-style="italic" font-size="84" font-weight="700" fill="#FFFFFF" text-anchor="${anchor}">`
   );
   headlineLines.forEach((line) => {
-    parts.push(`<tspan x="1490" y="${baseline}">${escapeXml(line)}</tspan>`);
+    parts.push(`<tspan x="${textX}" y="${baseline}">${escapeXml(line)}</tspan>`);
     baseline += lineH;
   });
   parts.push(`</text>`);
 
+  if (content.subheadline) {
+    const subLines = wrapText(content.subheadline, 600, 30);
+    let subY = baseline + 6;
+    parts.push(
+      `<text font-family="${theme.bodyFont}" font-size="30" fill="#FFFFFF" opacity="0.9" text-anchor="${anchor}">`
+    );
+    subLines.forEach((line) => {
+      parts.push(`<tspan x="${textX}" y="${subY}">${escapeXml(line)}</tspan>`);
+      subY += 30 * 1.4;
+    });
+    parts.push(`</text>`);
+    baseline = subY;
+  }
+
   if (content.cta) {
     const ctaW = Math.max(170, content.cta.length * 19 + 84);
-    const ctaY = baseline + 26;
+    const ctaY = Math.min(baseline + 26, HERO_HEIGHT - 110);
+    const ctaX = right ? textX - ctaW : textX;
     parts.push(
       `<g>
-  <rect x="${1490 - ctaW}" y="${ctaY}" width="${ctaW}" height="64" rx="32" fill="#FDF8F3" opacity="0.94"/>
-  <text x="${1490 - ctaW / 2}" y="${ctaY + 42}" text-anchor="middle" font-family="${theme.bodyFont}" font-size="25" font-weight="600" fill="${theme.primary}">${escapeXml(content.cta)}</text>
+  <rect x="${ctaX}" y="${ctaY}" width="${ctaW}" height="64" rx="32" fill="#FDF8F3" opacity="0.94"/>
+  <text x="${ctaX + ctaW / 2}" y="${ctaY + 42}" text-anchor="middle" font-family="${theme.bodyFont}" font-size="25" font-weight="600" fill="${theme.primary}">${escapeXml(content.cta)}</text>
 </g>`
     );
   }
