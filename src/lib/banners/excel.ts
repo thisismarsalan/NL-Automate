@@ -47,11 +47,20 @@ export async function parseSpreadsheet(
     defval: "",
     raw: false,
   }) as Array<Record<string, unknown>>;
+  const range = sheet["!ref"] ? XLSX.utils.decode_range(sheet["!ref"] as string) : null;
+  const firstDataRow = range ? range.s.r + 1 : 1;
+  const firstColumn = range?.s.c ?? 0;
 
-  const normalised: RawRow[] = rows.map((row) => {
+  const normalised: RawRow[] = rows.map((row, rowIndex) => {
     const out: RawRow = {};
-    for (const [key, value] of Object.entries(row)) {
-      out[key.trim()] = value === null || value === undefined ? "" : String(value).trim();
+    const entries = Object.entries(row);
+    for (const [columnIndex, [key, value]] of entries.entries()) {
+      const address = XLSX.utils.encode_cell({ r: firstDataRow + rowIndex, c: firstColumn + columnIndex });
+      const cell = sheet[address] as { l?: { Target?: string } } | undefined;
+      // Excel cells often display friendly text while storing the actual
+      // product URL as a hyperlink target. Prefer that URL when present.
+      const resolvedValue = cell?.l?.Target || value;
+      out[key.trim()] = resolvedValue === null || resolvedValue === undefined ? "" : String(resolvedValue).trim();
     }
     return out;
   });
@@ -74,14 +83,17 @@ export interface ColumnMap {
 
 /** Guesses which columns hold what, based on common header names. */
 export function guessColumns(headers: string[]): ColumnMap {
-  const find = (patterns: RegExp[], fallback: string) =>
+  const find = (patterns: RegExp[], fallback = "") =>
     headers.find((h) => patterns.some((re) => re.test(h))) ?? fallback;
+  const nameFallback = headers.find(
+    (header) => !/(price|amount|cost|rate|image|img|photo|picture|media|thumbnail|link|url|href|website|page)/i.test(header)
+  ) ?? "";
 
   return {
-    name: find([/^(product\s*)?name/i, /title/i, /^item/i], headers[0] ?? ""),
-    price: find([/price/i, /amount/i, /cost/i, /rate/i], headers[1] ?? ""),
-    image: find([/image/i, /img/i, /photo/i, /picture/i, /media/i, /thumbnail/i], ""),
-    link: find([/link/i, /url/i, /href/i, /^website/i, /page/i], ""),
+    name: find([/^(product\s*)?name/i, /title/i, /^item/i], nameFallback),
+    price: find([/price/i, /amount/i, /cost/i, /rate/i]),
+    image: find([/image/i, /img/i, /photo/i, /picture/i, /media/i, /thumbnail/i]),
+    link: find([/link/i, /url/i, /href/i, /^website/i, /page/i]),
   };
 }
 
@@ -94,7 +106,9 @@ export function toProducts(rows: RawRow[], map: ColumnMap): Product[] {
     const imageUrl = (row[map.image] ?? "").toString().trim();
     const link = (row[map.link] ?? "").toString().trim();
 
-    if (!name && !imageUrl) return;
+    // A product-page URL is enough to create a row: Banner Studio can resolve
+    // its title, price, and image from the store after the column mapping.
+    if (!name && !imageUrl && !link) return;
 
     result.push({
       id: `prod-${index}-${Math.abs(hashCode(name + imageUrl))}`,

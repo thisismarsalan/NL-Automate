@@ -31,7 +31,7 @@ The first sheet is read. Put headers in the first row; use one row per campaign 
 
 The tool detects campaign mode when it finds a heading and a high-links column. Exact headers above are easiest for automatic matching; if needed, select the correct columns in the UI. Put direct product-page URLs in link cells, preferably one URL per line. The URL must contain `/products/<handle>`; collection and homepage links are ignored. Shopify product details (title, price, and image) are resolved from the store. Invalid or unavailable product links are reported so they can be corrected.
 
-**Product list** — one product per row. Use headers such as `Name`, `Price`, `Image URL`, and `Product URL`. The tool detects common variations and lets you correct the column mapping in the UI. The product list can contain hosted image URLs; product links are optional.
+**Product list** — one product per row. Use headers such as `Name`, `Price`, `Image URL`, and `Product URL`. The tool detects common variations and lets you correct the column mapping in the UI. Product URLs are enough on their own: choose the URL column and click **Load products** to fetch missing title, price, and image details from the store. If a cell has friendly display text with an embedded Excel hyperlink, the parser uses the hyperlink destination. Existing name, price, or image cells are kept as manual overrides.
 
 Supported file types: `.xlsx`, `.xls`, `.xlsm`, `.csv`, `.tsv`, `.ods`. Files are parsed in the browser; the spreadsheet itself is not uploaded.
 
