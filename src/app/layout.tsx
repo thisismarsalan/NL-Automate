@@ -6,11 +6,11 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: {
-    default: "NL-Automate — Newsletter design automation",
+    default: "NL-Automate — Design Studio",
     template: "%s · NL-Automate",
   },
   description:
-    "Design, render and ship newsletters from one place. Block-based editor with email-safe HTML export, plus a Banner Studio that turns an Excel sheet into hero and body banners.",
+    "A focused design workspace for campaign banners and email layouts, with live previews and production-ready exports.",
 };
 
 export default function RootLayout({

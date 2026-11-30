@@ -56,35 +56,3 @@ export interface NewsletterTemplate {
   swatch: string;
   blocks: Block[];
 }
-
-export type CampaignStatus =
-  | "draft"
-  | "scheduled"
-  | "sending"
-  | "sent"
-  | "failed";
-
-export interface Campaign {
-  id: string;
-  name: string;
-  subject: string;
-  preheader: string;
-  templateId: string;
-  status: CampaignStatus;
-  scheduledAt: string | null;
-  sentAt: string | null;
-  recipients: number;
-  openRate: number | null;
-  clickRate: number | null;
-}
-
-export type SubscriberStatus = "active" | "unsubscribed" | "bounced";
-
-export interface Subscriber {
-  id: string;
-  email: string;
-  name: string;
-  segment: string;
-  status: SubscriberStatus;
-  subscribedAt: string;
-}
