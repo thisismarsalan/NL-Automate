@@ -25,6 +25,66 @@ Live: **https://tcs-nl-automate.vercel.app**
 - **Draft autosave** — editor state persists to `localStorage`.
 - **Merge tags** — templates use `{{first_name}}`, `{{unsubscribe_url}}`, `{{preferences_url}}` for your ESP to fill.
 
+## Banner Studio (`/banners`)
+
+Turns a product spreadsheet into a finished newsletter's imagery. Built around the
+designer's real weekly workflow.
+
+**Flow:** upload Excel → map columns → pick products → choose theme → export.
+
+| Banner | Size | Notes |
+| --- | --- | --- |
+| Hero | **1600×883** | Collage mode (products right) or full-bleed photo mode |
+| Body | **1600×729** | 50/50 split, image side **alternates** each row |
+| Section header | 1600×729 | Optional centred serif italic divider |
+
+- **Spreadsheets:** `.xlsx`, `.xls`, `.xlsm`, `.csv`, `.tsv`, `.ods` — parsed
+  in-browser with SheetJS. Nothing is uploaded anywhere.
+- **Column mapper:** headers are auto-detected (`name` / `price` / `image URL` /
+  `link`) and correctable from dropdowns, so any sheet layout works.
+- **Themes:** `TCS Signature` and `Blush Bloom` are transcribed from the
+  existing newsletters (cream `#F7EDE3` + deep red `#8E1F2B`; blush `#FDF0EE` +
+  fuchsia `#E24C7A`), plus `Emerald Luxe` and `Midnight Gold`.
+- **Export:** SVG per banner or zipped, PNG at exact pixel size or zipped.
+
+### Why SVG is the interchange format
+
+Figma has **no server-side API to create a design**, and Canva's Connect API
+needs its own OAuth app. SVG solves both without credentials:
+
+- Figma → import the `.svg` and every `<text>` stays **editable live text**,
+  every `<image>` stays a replaceable image layer.
+- Canva → upload the `.svg` to Brand/Uploads.
+- PNG export inlines remote images *and* the web fonts into the SVG before
+  rasterising, because an SVG drawn through `<img>`/canvas runs in an isolated
+  context that cannot fetch external resources.
+
+> **Font note:** the SVG references `Playfair Display` (italic) and `Poppins` by
+> name. Install both (free on Google Fonts) before importing into Figma, or
+> Figma will substitute.
+
+### Banner API
+
+```jsonc
+// POST /api/banners
+{
+  "themeId": "tcs-signature",
+  "heroMode": "collage",            // or "photo"
+  "hero": { "headline": "She Said Yes!", "subheadline": "", "cta": "Gift Now" },
+  "includeSection": true,
+  "sectionText": "Make the Bride-To-Be Feel Special!",
+  "products": [
+    { "id": "p1", "name": "The Wedding Vows Basket", "price": "68",
+      "imageUrl": "https://…/a.jpg", "inBody": true, "inHero": true }
+  ]
+}
+// → { theme, count, banners: [{ id, kind, label, width, height, svg, fileBase }] }
+```
+
+Returns `422` when no product has `inBody: true`, `400` on malformed JSON.
+This is the headless equivalent of the UI — call it from a script to generate a
+week's banners without opening the browser.
+
 ## Getting started
 
 ```bash
@@ -41,11 +101,13 @@ npm run lint     # eslint
 src/
   app/
     page.tsx                  Dashboard
+    banners/page.tsx          Banner Studio (Excel → banners)
     editor/page.tsx           Design editor
     templates/page.tsx        Template gallery
     campaigns/page.tsx        Campaign list
     subscribers/page.tsx      Audience list
     api/render/route.ts       POST blocks → email HTML
+    api/banners/route.ts      POST products → banner SVGs
     api/campaigns/route.ts    GET / POST campaigns
     api/subscribers/route.ts  GET / POST subscribers
   components/
@@ -53,12 +115,19 @@ src/
     ui.tsx                    Button, Card, Badge, StatCard, Input, EmptyState
     NewsletterPreview.tsx     Live canvas renderer
     editor/NewsletterEditor.tsx  Editor state + toolbars + inspector
+    banners/BannerStudio.tsx  Upload → map → design → export
   lib/
     types.ts                  Shared domain types
     blocks.ts                 Block registry + inspector field map
     templates.ts              Starter template catalogue
     render-html.ts            Blocks → email-safe HTML (the export core)
     sample-data.ts            Seed campaigns/subscribers
+    banners/types.ts          Product, BannerTheme, canvas dimensions
+    banners/themes.ts         Theme presets (transcribed from real designs)
+    banners/svg.ts            Pure SVG generators — hero / body / section
+    banners/excel.ts          SheetJS parsing + column auto-detection
+    banners/export.ts         PNG rasterisation, font/image inlining, ZIP
+    banners/sample.ts         Demo catalogue
 ```
 
 ## API
