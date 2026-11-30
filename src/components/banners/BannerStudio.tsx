@@ -1,31 +1,31 @@
 "use client";
 
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
-  BODY_HEIGHT,
-  BODY_WIDTH,
   DEFAULT_HERO,
   DEFAULT_SECTION,
-  HERO_HEIGHT,
-  HERO_WIDTH,
 } from "@/lib/banners/types";
-import type { BannerTheme, HeroMode, Product } from "@/lib/banners/types";
+import type { BannerTheme, CampaignIssue, HeroMode, HeroTextSide, Product } from "@/lib/banners/types";
 import { getTheme, THEMES } from "@/lib/banners/themes";
 import {
-  bodyBannerSvg,
-  heroCollageSvg,
-  heroPhotoSvg,
-  sectionBannerSvg,
-  slugify,
-} from "@/lib/banners/svg";
-import {
+  detectSheetMode,
+  guessCampaignColumns,
   guessColumns,
   isSupportedSpreadsheet,
   parseSpreadsheet,
+  toIssues,
   toProducts,
 } from "@/lib/banners/excel";
-import type { ColumnMap, ParsedSheet } from "@/lib/banners/excel";
+import type {
+  CampaignColumnMap,
+  ColumnMap,
+  ParsedSheet,
+  SheetMode,
+} from "@/lib/banners/excel";
+import { buildBannerSet } from "@/lib/banners/assemble";
+import type { BannerSpec } from "@/lib/banners/assemble";
+import { suggestHeroPrompt } from "@/lib/banners/hero-prompt";
 import { SAMPLE_PRODUCTS } from "@/lib/banners/sample";
 import {
   buildZip,
@@ -36,28 +36,50 @@ import {
 } from "@/lib/banners/export";
 import { Badge, Button, Card, CardHeader } from "@/components/ui";
 
-interface BannerItem {
-  id: string;
-  kind: "hero" | "section" | "body";
-  label: string;
-  width: number;
-  height: number;
-  svg: string;
-  fileBase: string;
+const EMPTY_CAMPAIGN_MAP: CampaignColumnMap = {
+  date: "",
+  day: "",
+  heading: "",
+  content: "",
+  high: "",
+  low: "",
+};
+
+const MAX_HERO_IMAGE_BYTES = 8 * 1024 * 1024;
+
+function readAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(reader.error ?? new Error("Could not read file"));
+    reader.readAsDataURL(file);
+  });
+}
+
+function shortLink(url: string): string {
+  try {
+    const parsed = new URL(url);
+    return parsed.pathname.split("/").filter(Boolean).slice(-1)[0] ?? parsed.hostname;
+  } catch {
+    return url;
+  }
 }
 
 export function BannerStudio() {
   const fileRef = useRef<HTMLInputElement>(null);
+  const heroFileRef = useRef<HTMLInputElement>(null);
 
   const [sheet, setSheet] = useState<ParsedSheet | null>(null);
   const [headers, setHeaders] = useState<string[]>([]);
   const [rows, setRows] = useState<ParsedSheet["rows"]>([]);
-  const [map, setMap] = useState<ColumnMap>({
-    name: "",
-    price: "",
-    image: "",
-    link: "",
-  });
+  const [mode, setMode] = useState<SheetMode>("products");
+
+  const [map, setMap] = useState<ColumnMap>({ name: "", price: "", image: "", link: "" });
+  const [campaignMap, setCampaignMap] = useState<CampaignColumnMap>(EMPTY_CAMPAIGN_MAP);
+  const [selectedIssue, setSelectedIssue] = useState<string | null>(null);
+  const [resolving, setResolving] = useState(false);
+  const [resolveSummary, setResolveSummary] = useState<{ ok: number; failed: number } | null>(null);
+
   const [products, setProducts] = useState<Product[]>([]);
   const [parseError, setParseError] = useState<string | null>(null);
 
@@ -65,8 +87,13 @@ export function BannerStudio() {
   const [heroMode, setHeroMode] = useState<HeroMode>("collage");
   const [hero, setHero] = useState({ ...DEFAULT_HERO });
   const [heroImage, setHeroImage] = useState("");
+  const [heroTextSide, setHeroTextSide] = useState<HeroTextSide>("right");
+  const [heroPrompt, setHeroPrompt] = useState("");
+  const [aiConfigured, setAiConfigured] = useState<boolean | null>(null);
+  const [aiBusy, setAiBusy] = useState(false);
+
   const [includeSection, setIncludeSection] = useState(false);
-  const [sectionText, setSectionText] = useState(DEFAULT_SECTION.text);
+  const [sectionsText, setSectionsText] = useState(DEFAULT_SECTION.text);
 
   const [busy, setBusy] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -76,6 +103,29 @@ export function BannerStudio() {
   const flash = useCallback((message: string) => {
     setNotice(message);
     window.setTimeout(() => setNotice(null), 4000);
+  }, []);
+
+  // Ask the server once whether AI generation is available, so the button can say so up front.
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/api/hero-image")
+      .then((r) => r.json())
+      .then((d: { configured?: boolean }) => {
+        if (!cancelled) setAiConfigured(Boolean(d?.configured));
+      })
+      .catch(() => {
+        if (!cancelled) setAiConfigured(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const issues = useMemo(() => toIssues(rows, campaignMap), [rows, campaignMap]);
+
+  const resetIssue = useCallback(() => {
+    setSelectedIssue(null);
+    setResolveSummary(null);
   }, []);
 
   const onFile = useCallback(
@@ -96,18 +146,23 @@ export function BannerStudio() {
           setParseError("That sheet has no data rows.");
           return;
         }
+        const detected = detectSheetMode(parsed.headers);
         setSheet(parsed);
         setHeaders(parsed.headers);
         setRows(parsed.rows);
+        setMode(detected);
         setMap(guessColumns(parsed.headers));
+        setCampaignMap(guessCampaignColumns(parsed.headers));
         setProducts([]);
+        resetIssue();
+        setHeroImage("");
       } catch (error) {
         setParseError(
           error instanceof Error ? error.message : "Could not read that file."
         );
       }
     },
-    []
+    [resetIssue]
   );
 
   const applyMapping = useCallback(() => {
@@ -118,97 +173,176 @@ export function BannerStudio() {
     }
     setParseError(null);
     setProducts(next);
+    setResolveSummary(null);
     flash(`Loaded ${next.length} products from “${sheet?.sheetName ?? "sheet"}”`);
   }, [rows, map, sheet, flash]);
 
-  const patchProduct = useCallback(
-    (id: string, patch: Partial<Product>) => {
-      setProducts((prev) =>
-        prev.map((p) => (p.id === id ? { ...p, ...patch } : p))
-      );
+  /** Resolves every High + Low link of one issue through the store, then lays the issue out. */
+  const loadIssue = useCallback(
+    async (issue: CampaignIssue) => {
+      setResolving(true);
+      setParseError(null);
+      const links = [...issue.highLinks, ...issue.lowLinks];
+
+      try {
+        const response = await fetch("/api/products/resolve", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ urls: links }),
+        });
+        const data = (await response.json()) as {
+          resolved?: Array<{ url: string; ok: boolean; product?: Product; error?: string }>;
+          error?: string;
+        };
+        if (!response.ok || !data.resolved) {
+          throw new Error(data.error ?? `Resolver answered ${response.status}`);
+        }
+
+        const next: Product[] = data.resolved.map((entry, index) => {
+          const source: Product["source"] = index < issue.highLinks.length ? "high" : "low";
+          if (entry.ok && entry.product) {
+            return { ...entry.product, id: `${entry.product.id}-${index}`, source };
+          }
+          return {
+            id: `unresolved-${index}`,
+            name: "Unresolved link",
+            price: "",
+            imageUrl: "",
+            link: entry.url,
+            inBody: source === "high",
+            inHero: false,
+            source,
+            note: `${entry.error ?? "Could not resolve"} — ${shortLink(entry.url)}`,
+          };
+        });
+
+        const okCount = data.resolved.filter((r) => r.ok).length;
+        setProducts(next);
+        setResolveSummary({ ok: okCount, failed: data.resolved.length - okCount });
+        setSelectedIssue(issue.id);
+        if (issue.heading) setHero((h) => ({ ...h, headline: issue.heading }));
+        setSectionsText(issue.steps.length ? issue.steps.join("\n") : DEFAULT_SECTION.text);
+        setIncludeSection(issue.steps.length > 0);
+        setHeroMode("photo");
+        setHeroPrompt(suggestHeroPrompt(issue.heading || hero.headline, theme, heroTextSide));
+        flash(
+          okCount === data.resolved.length
+            ? `Resolved ${okCount} products for ${issue.date || "this issue"}`
+            : `Resolved ${okCount}/${data.resolved.length} — ${data.resolved.length - okCount} link(s) need attention`
+        );
+      } catch (error) {
+        setParseError(error instanceof Error ? error.message : "Could not resolve the links.");
+      } finally {
+        setResolving(false);
+      }
     },
-    []
+    [flash, hero.headline, heroTextSide, theme]
   );
 
-  const bodyProducts = useMemo(
-    () => products.filter((p) => p.inBody),
-    [products]
-  );
-  const heroProducts = useMemo(
-    () => products.filter((p) => p.inHero),
-    [products]
-  );
+  const patchProduct = useCallback((id: string, patch: Partial<Product>) => {
+    setProducts((prev) => prev.map((p) => (p.id === id ? { ...p, ...patch } : p)));
+  }, []);
 
-  const banners = useMemo<BannerItem[]>(() => {
-    const list: BannerItem[] = [];
-
-    const heroSvg =
-      heroMode === "photo"
-        ? heroPhotoSvg(heroImage || heroProducts[0]?.imageUrl || "", theme, hero)
-        : heroCollageSvg(heroProducts, theme, hero);
-
-    list.push({
-      id: "hero",
-      kind: "hero",
-      label: `Hero · ${HERO_WIDTH}×${HERO_HEIGHT}`,
-      width: HERO_WIDTH,
-      height: HERO_HEIGHT,
-      svg: heroSvg,
-      fileBase: "01-hero-1600x883",
+  /** Swaps a body banner with its neighbour (body order only — spares stay put). */
+  const moveProduct = useCallback((id: string, direction: -1 | 1) => {
+    setProducts((prev) => {
+      const bodyIds = prev.filter((p) => p.inBody).map((p) => p.id);
+      const position = bodyIds.indexOf(id);
+      const target = position + direction;
+      if (position === -1 || target < 0 || target >= bodyIds.length) return prev;
+      const a = bodyIds[position];
+      const b = bodyIds[target];
+      return prev.map((p) => (p.id === a ? prev.find((x) => x.id === b)! : p.id === b ? prev.find((x) => x.id === a)! : p));
     });
+  }, []);
 
-    let index = 2;
-    if (includeSection && sectionText.trim()) {
-      list.push({
-        id: "section",
-        kind: "section",
-        label: `Section header · ${BODY_WIDTH}×${BODY_HEIGHT}`,
-        width: BODY_WIDTH,
-        height: BODY_HEIGHT,
-        svg: sectionBannerSvg(sectionText, theme),
-        fileBase: `${String(index).padStart(2, "0")}-section-1600x729`,
+  const onHeroFile = useCallback(
+    async (file: File | null | undefined) => {
+      if (!file) return;
+      if (!file.type.startsWith("image/")) {
+        flash("Please choose an image file (JPG, PNG or WEBP).");
+        return;
+      }
+      if (file.size > MAX_HERO_IMAGE_BYTES) {
+        flash("Hero image must be under 8 MB.");
+        return;
+      }
+      try {
+        setHeroImage(await readAsDataUrl(file));
+        setHeroMode("photo");
+        flash("Hero image set");
+      } catch {
+        flash("Could not read that image.");
+      }
+    },
+    [flash]
+  );
+
+  const generateHero = useCallback(async () => {
+    setAiBusy(true);
+    try {
+      const response = await fetch("/api/hero-image", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt: heroPrompt }),
       });
-      index += 1;
+      const data = (await response.json()) as { image?: string; message?: string; error?: string };
+      if (!response.ok || !data.image) {
+        if (data.error === "not-configured") setAiConfigured(false);
+        flash(data.message ?? "AI generation failed.");
+        return;
+      }
+      setHeroImage(data.image);
+      setHeroMode("photo");
+      flash("Hero image generated — refine the prompt and regenerate any time.");
+    } catch {
+      flash("Could not reach the image API.");
+    } finally {
+      setAiBusy(false);
     }
+  }, [flash, heroPrompt]);
 
-    bodyProducts.forEach((product, i) => {
-      list.push({
-        id: `body-${product.id}`,
-        kind: "body",
-        label: `${product.name} · ${BODY_WIDTH}×${BODY_HEIGHT}`,
-        width: BODY_WIDTH,
-        height: BODY_HEIGHT,
-        svg: bodyBannerSvg(product, theme, i % 2 === 0),
-        fileBase: `${String(index).padStart(2, "0")}-${slugify(product.name)}-1600x729`,
-      });
-      index += 1;
-    });
+  const copyPrompt = useCallback(async () => {
+    try {
+      await navigator.clipboard.writeText(heroPrompt);
+      flash("Prompt copied — paste it into Midjourney / DALL·E / Canva.");
+    } catch {
+      flash("Clipboard blocked — select the prompt text and copy manually.");
+    }
+  }, [flash, heroPrompt]);
 
-    return list;
-  }, [
-    bodyProducts,
-    heroImage,
-    heroMode,
-    heroProducts,
-    hero,
-    includeSection,
-    sectionText,
-    theme,
-  ]);
-
-  const exportSvg = useCallback(
-    (item: BannerItem) => {
-      downloadText(
-        item.svg,
-        `${item.fileBase}.svg`,
-        "image/svg+xml;charset=utf-8"
-      );
-    },
-    []
+  const bodyProducts = useMemo(() => products.filter((p) => p.inBody), [products]);
+  const heroProducts = useMemo(() => products.filter((p) => p.inHero), [products]);
+  const spare = useMemo(() => products.filter((p) => !p.inBody), [products]);
+  const sections = useMemo(
+    () =>
+      sectionsText
+        .split("\n")
+        .map((s) => s.trim())
+        .filter(Boolean),
+    [sectionsText]
   );
+
+  const banners = useMemo<BannerSpec[]>(
+    () =>
+      buildBannerSet({
+        products,
+        themeId,
+        heroMode,
+        hero,
+        heroImage,
+        heroTextSide,
+        sections: includeSection ? sections : [],
+      }),
+    [products, themeId, heroMode, hero, heroImage, heroTextSide, includeSection, sections]
+  );
+
+  const exportSvg = useCallback((item: BannerSpec) => {
+    downloadText(item.svg, `${item.fileBase}.svg`, "image/svg+xml;charset=utf-8");
+  }, []);
 
   const exportPng = useCallback(
-    async (item: BannerItem) => {
+    async (item: BannerSpec) => {
       setBusy(item.id);
       try {
         const inlined = await inlineSvgAssets(item.svg);
@@ -216,11 +350,7 @@ export function BannerStudio() {
         downloadBlob(blob, `${item.fileBase}.png`);
         flash(`Saved ${item.fileBase}.png at ${item.width}×${item.height}`);
       } catch (error) {
-        flash(
-          error instanceof Error
-            ? error.message
-            : "PNG export failed for this banner."
-        );
+        flash(error instanceof Error ? error.message : "PNG export failed for this banner.");
       } finally {
         setBusy(null);
       }
@@ -238,9 +368,7 @@ export function BannerStudio() {
           if (format === "svg") {
             entries.push({
               name: `${item.fileBase}.svg`,
-              blob: new Blob([item.svg], {
-                type: "image/svg+xml;charset=utf-8",
-              }),
+              blob: new Blob([item.svg], { type: "image/svg+xml;charset=utf-8" }),
             });
           } else {
             const inlined = await inlineSvgAssets(item.svg);
@@ -250,10 +378,7 @@ export function BannerStudio() {
             });
           }
         }
-        downloadBlob(
-          await buildZip(entries),
-          `nl-automate-banners-${format}.zip`
-        );
+        downloadBlob(await buildZip(entries), `nl-automate-banners-${format}.zip`);
         flash(`Zipped ${entries.length} ${format.toUpperCase()} files`);
       } catch (error) {
         flash(error instanceof Error ? error.message : "Bulk export failed.");
@@ -264,32 +389,43 @@ export function BannerStudio() {
     [banners, flash]
   );
 
+  const loadSample = () => {
+    setProducts(SAMPLE_PRODUCTS);
+    setSheet(null);
+    setRows([]);
+    setHeaders([]);
+    setParseError(null);
+    setHeroImage("");
+    setHeroMode("collage");
+    setResolveSummary(null);
+    resetIssue();
+    flash("Loaded 4 sample products");
+  };
+
   return (
     <div className="space-y-6 px-8 py-6">
       <header className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="text-xl font-semibold tracking-tight">Banner Studio</h1>
           <p className="mt-1 text-sm text-slate-500">
-            Excel → hero banner (1600×883) + body banners (1600×729). Export as
-            SVG for Figma / Canva, or PNG at exact size.
+            Planning sheet → hero banner (1600×883) + body banners (1600×729). Product
+            names, prices and images are pulled from the store automatically.
           </p>
         </div>
         <div className="flex gap-2">
           {notice ? (
-            <span className="self-center text-xs font-medium text-emerald-600">
-              {notice}
-            </span>
+            <span className="self-center text-xs font-medium text-emerald-600">{notice}</span>
           ) : null}
           <Button
             variant="secondary"
-            onClick={() => exportAll("svg")}
-            disabled={banners.length === 0 || busy !== null}
+            onClick={() => void exportAll("svg")}
+            disabled={banners.length <= 1 || busy !== null}
           >
             {busy === "all" ? "Working…" : "All SVG (.zip)"}
           </Button>
           <Button
-            onClick={() => exportAll("png")}
-            disabled={banners.length === 0 || busy !== null}
+            onClick={() => void exportAll("png")}
+            disabled={banners.length <= 1 || busy !== null}
           >
             All PNG (.zip)
           </Button>
@@ -300,7 +436,7 @@ export function BannerStudio() {
       <Card>
         <CardHeader
           title="1 · Upload your sheet"
-          description="Accepts .xlsx, .xls, .xlsm, .csv, .tsv and .ods. Parsed in your browser — nothing is uploaded to a server."
+          description="Campaign plan (one row per issue) or a plain product list. .xlsx, .xls, .xlsm, .csv, .tsv, .ods — parsed in your browser."
         />
         <div className="px-5 py-4">
           <div
@@ -318,9 +454,7 @@ export function BannerStudio() {
             <div className="mt-2 text-sm font-medium text-slate-800">
               Drop your Excel file here, or click to browse
             </div>
-            <div className="mt-1 text-xs text-slate-500">
-              First sheet is read. Header row is required.
-            </div>
+            <div className="mt-1 text-xs text-slate-500">First sheet is read. Header row is required.</div>
             <input
               ref={fileRef}
               type="file"
@@ -341,15 +475,7 @@ export function BannerStudio() {
             <button
               type="button"
               className="font-medium text-brand-600 hover:text-brand-700"
-              onClick={() => {
-                setProducts(SAMPLE_PRODUCTS);
-                setSheet(null);
-                setRows([]);
-                setHeaders([]);
-                setParseError(null);
-                setHeroImage("");
-                flash("Loaded 4 sample products");
-              }}
+              onClick={loadSample}
             >
               Load sample products →
             </button>
@@ -368,6 +494,7 @@ export function BannerStudio() {
                   setRows([]);
                   setHeaders([]);
                   setProducts([]);
+                  resetIssue();
                 }}
               >
                 Remove file
@@ -377,43 +504,117 @@ export function BannerStudio() {
         </div>
       </Card>
 
-      {/* Step 2 — column mapping */}
+      {/* Step 2 — sheet type, columns, issue picker */}
       {sheet ? (
         <Card>
           <CardHeader
-            title="2 · Map your columns"
-            description="Auto-detected from your headers. Fix anything that looks wrong, then load the products."
+            title="2 · Read the sheet"
+            description="Sheet type is detected from the headers — switch it if the guess is wrong, and fix any column below."
+            action={
+              <div className="flex gap-2">
+                {(
+                  [
+                    { id: "campaign", label: "Campaign plan" },
+                    { id: "products", label: "Product list" },
+                  ] as const
+                ).map((option) => (
+                  <button
+                    key={option.id}
+                    type="button"
+                    onClick={() => setMode(option.id)}
+                    className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
+                      mode === option.id
+                        ? "border-brand-500 bg-brand-50 text-brand-700"
+                        : "border-slate-200 text-slate-600 hover:border-slate-300"
+                    }`}
+                  >
+                    {option.label}
+                  </button>
+                ))}
+              </div>
+            }
           />
-          <div className="grid gap-4 px-5 py-4 sm:grid-cols-2 xl:grid-cols-4">
-            <ColumnSelect
-              label="Product name"
-              value={map.name}
-              headers={headers}
-              onChange={(v) => setMap((m) => ({ ...m, name: v }))}
-            />
-            <ColumnSelect
-              label="Price"
-              value={map.price}
-              headers={headers}
-              onChange={(v) => setMap((m) => ({ ...m, price: v }))}
-            />
-            <ColumnSelect
-              label="Image URL"
-              value={map.image}
-              headers={headers}
-              onChange={(v) => setMap((m) => ({ ...m, image: v }))}
-              hint="Direct .jpg/.png/.webp link works best"
-            />
-            <ColumnSelect
-              label="Product link (optional)"
-              value={map.link}
-              headers={headers}
-              onChange={(v) => setMap((m) => ({ ...m, link: v }))}
-            />
-          </div>
-          <div className="border-t border-slate-200 px-5 py-3">
-            <Button onClick={applyMapping}>Load products</Button>
-          </div>
+
+          {mode === "campaign" ? (
+            <div className="px-5 py-4">
+              <div className="grid gap-4 sm:grid-cols-3 xl:grid-cols-6">
+                <ColumnSelect label="Date" value={campaignMap.date} headers={headers} onChange={(v) => setCampaignMap((m) => ({ ...m, date: v }))} />
+                <ColumnSelect label="Day" value={campaignMap.day} headers={headers} onChange={(v) => setCampaignMap((m) => ({ ...m, day: v }))} />
+                <ColumnSelect label="Main heading" value={campaignMap.heading} headers={headers} onChange={(v) => setCampaignMap((m) => ({ ...m, heading: v }))} />
+                <ColumnSelect label="Newsletter content" value={campaignMap.content} headers={headers} onChange={(v) => setCampaignMap((m) => ({ ...m, content: v }))} hint="Step 1/2/3 → section headers" />
+                <ColumnSelect label="High product links" value={campaignMap.high} headers={headers} onChange={(v) => setCampaignMap((m) => ({ ...m, high: v }))} hint="Become body banners, in order" />
+                <ColumnSelect label="Low product links" value={campaignMap.low} headers={headers} onChange={(v) => setCampaignMap((m) => ({ ...m, low: v }))} hint="Spare pool" />
+              </div>
+
+              {issues.length === 0 ? (
+                <p className="mt-4 rounded-lg bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800">
+                  No issues found — make sure the Main heading and High product links columns are set.
+                </p>
+              ) : (
+                <>
+                  <div className="mb-2 mt-5 text-xs font-medium text-slate-600">
+                    Pick the issue to build · {issues.length} found
+                  </div>
+                  <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+                    {issues.map((issue) => {
+                      const active = selectedIssue === issue.id;
+                      return (
+                        <button
+                          key={issue.id}
+                          type="button"
+                          disabled={resolving}
+                          onClick={() => void loadIssue(issue)}
+                          className={`rounded-xl border p-3 text-left transition disabled:opacity-60 ${
+                            active
+                              ? "border-brand-500 bg-brand-50 ring-1 ring-brand-200"
+                              : "border-slate-200 hover:border-slate-300"
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-medium text-slate-500">
+                              {issue.date || "—"}
+                              {issue.day ? ` · ${issue.day}` : ""}
+                            </span>
+                            {active ? <Badge tone="green">loaded</Badge> : null}
+                          </div>
+                          <div className="mt-1 line-clamp-2 text-sm font-medium text-slate-800">
+                            {issue.heading || "(no heading)"}
+                          </div>
+                          <div className="mt-1 text-[11px] text-slate-500">
+                            {issue.highLinks.length} high · {issue.lowLinks.length} low
+                            {issue.steps.length ? ` · ${issue.steps.length} sections` : ""}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {resolving ? (
+                    <p className="mt-3 text-xs font-medium text-brand-700">
+                      Contacting the store for names, prices and images…
+                    </p>
+                  ) : null}
+                  {resolveSummary && !resolving ? (
+                    <p className="mt-3 text-xs text-slate-600">
+                      Resolved {resolveSummary.ok} of {resolveSummary.ok + resolveSummary.failed} links
+                      {resolveSummary.failed ? " — unresolved rows are listed below in red, fix or untick them." : "."}
+                    </p>
+                  ) : null}
+                </>
+              )}
+            </div>
+          ) : (
+            <div className="px-5 py-4">
+              <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+                <ColumnSelect label="Product name" value={map.name} headers={headers} onChange={(v) => setMap((m) => ({ ...m, name: v }))} />
+                <ColumnSelect label="Price" value={map.price} headers={headers} onChange={(v) => setMap((m) => ({ ...m, price: v }))} />
+                <ColumnSelect label="Image URL" value={map.image} headers={headers} onChange={(v) => setMap((m) => ({ ...m, image: v }))} hint="Direct .jpg/.png/.webp link works best" />
+                <ColumnSelect label="Product link (optional)" value={map.link} headers={headers} onChange={(v) => setMap((m) => ({ ...m, link: v }))} />
+              </div>
+              <div className="mt-4 border-t border-slate-200 pt-3">
+                <Button onClick={applyMapping}>Load products</Button>
+              </div>
+            </div>
+          )}
         </Card>
       ) : null}
 
@@ -421,14 +622,42 @@ export function BannerStudio() {
       {products.length > 0 ? (
         <Card>
           <CardHeader
-            title="3 · Pick products"
-            description="Tick “body” to include a banner. Tick “hero” to place the product in the hero collage."
+            title="3 · Products"
+            description="Body banners are generated top to bottom. Tick “hero” only if you use the collage layout."
             action={
               <Badge tone="blue">
-                {bodyProducts.length} body · {heroProducts.length} hero
+                {bodyProducts.length} body · {spare.length} spare
               </Badge>
             }
           />
+
+          {spare.length > 0 ? (
+            <div className="border-b border-slate-200 px-5 py-3">
+              <div className="mb-2 text-xs font-medium text-slate-600">
+                Spare pool · click to add as a body banner
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {spare.map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => patchProduct(p.id, { inBody: true })}
+                    className="flex items-center gap-2 rounded-full border border-slate-200 bg-white py-1 pl-1 pr-3 text-xs text-slate-700 transition hover:border-brand-400 hover:bg-brand-50"
+                  >
+                    <span className="h-6 w-6 shrink-0 overflow-hidden rounded-full bg-slate-100">
+                      {p.imageUrl ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img src={p.imageUrl} alt="" className="h-full w-full object-cover" />
+                      ) : null}
+                    </span>
+                    <span className="max-w-56 truncate">{p.name}</span>
+                    <span className="font-medium text-brand-600">+ add</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : null}
+
           <div className="scroll-slim max-h-96 overflow-auto">
             <table className="w-full text-sm">
               <thead className="sticky top-0 bg-white">
@@ -438,6 +667,7 @@ export function BannerStudio() {
                   <th className="px-4 py-2.5 font-medium">Price</th>
                   <th className="px-4 py-2.5 text-center font-medium">Body</th>
                   <th className="px-4 py-2.5 text-center font-medium">Hero</th>
+                  <th className="px-4 py-2.5 text-center font-medium">Order</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -452,8 +682,7 @@ export function BannerStudio() {
                             alt=""
                             className="h-full w-full object-cover"
                             onError={(e) => {
-                              (e.currentTarget as HTMLImageElement).style.opacity =
-                                "0.25";
+                              (e.currentTarget as HTMLImageElement).style.opacity = "0.25";
                             }}
                           />
                         ) : null}
@@ -462,26 +691,23 @@ export function BannerStudio() {
                     <td className="px-4 py-2">
                       <input
                         value={p.name}
-                        onChange={(e) =>
-                          patchProduct(p.id, { name: e.target.value })
-                        }
+                        onChange={(e) => patchProduct(p.id, { name: e.target.value })}
                         className="w-full min-w-40 rounded-md border border-transparent bg-transparent px-1.5 py-1 text-slate-800 hover:border-slate-300 focus:border-brand-500 focus:outline-none"
                       />
                       <input
                         value={p.imageUrl}
                         placeholder="image URL"
-                        onChange={(e) =>
-                          patchProduct(p.id, { imageUrl: e.target.value })
-                        }
+                        onChange={(e) => patchProduct(p.id, { imageUrl: e.target.value })}
                         className="mt-0.5 w-full min-w-40 rounded-md border border-transparent bg-transparent px-1.5 py-0.5 font-mono text-[10px] text-slate-400 hover:border-slate-300 focus:border-brand-500 focus:outline-none"
                       />
+                      {p.note ? (
+                        <p className="mt-0.5 px-1.5 text-[11px] font-medium text-rose-600">{p.note}</p>
+                      ) : null}
                     </td>
                     <td className="px-4 py-2">
                       <input
                         value={p.price}
-                        onChange={(e) =>
-                          patchProduct(p.id, { price: e.target.value })
-                        }
+                        onChange={(e) => patchProduct(p.id, { price: e.target.value })}
                         className="w-24 rounded-md border border-slate-300 px-2 py-1 text-slate-800 focus:border-brand-500 focus:outline-none"
                       />
                     </td>
@@ -489,9 +715,7 @@ export function BannerStudio() {
                       <input
                         type="checkbox"
                         checked={p.inBody}
-                        onChange={(e) =>
-                          patchProduct(p.id, { inBody: e.target.checked })
-                        }
+                        onChange={(e) => patchProduct(p.id, { inBody: e.target.checked })}
                         className="h-4 w-4 accent-brand-600"
                         aria-label={`Include ${p.name} in body banners`}
                       />
@@ -500,12 +724,32 @@ export function BannerStudio() {
                       <input
                         type="checkbox"
                         checked={p.inHero}
-                        onChange={(e) =>
-                          patchProduct(p.id, { inHero: e.target.checked })
-                        }
+                        onChange={(e) => patchProduct(p.id, { inHero: e.target.checked })}
                         className="h-4 w-4 accent-brand-600"
                         aria-label={`Include ${p.name} in hero collage`}
                       />
+                    </td>
+                    <td className="px-4 py-2 text-center">
+                      <div className="inline-flex gap-1">
+                        <button
+                          type="button"
+                          disabled={!p.inBody}
+                          onClick={() => moveProduct(p.id, -1)}
+                          className="rounded border border-slate-200 px-1.5 text-xs text-slate-600 hover:border-brand-400 disabled:opacity-30"
+                          aria-label="Move up"
+                        >
+                          ↑
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!p.inBody}
+                          onClick={() => moveProduct(p.id, 1)}
+                          className="rounded border border-slate-200 px-1.5 text-xs text-slate-600 hover:border-brand-400 disabled:opacity-30"
+                          aria-label="Move down"
+                        >
+                          ↓
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -520,7 +764,7 @@ export function BannerStudio() {
         <Card>
           <CardHeader
             title="4 · Design"
-            description="Themes are transcribed from your existing newsletters."
+            description="Themes are transcribed from your existing newsletters. The hero is a full-bleed generated image with the headline on top."
           />
 
           <div className="grid gap-5 px-5 py-4 lg:grid-cols-2">
@@ -538,22 +782,18 @@ export function BannerStudio() {
                         : "border-slate-200 hover:border-slate-300"
                     }`}
                   >
-                    <span
-                      className={`h-7 w-7 shrink-0 rounded-md bg-gradient-to-br ${t.swatch} ring-1 ring-black/10`}
-                    />
+                    <span className={`h-7 w-7 shrink-0 rounded-md bg-gradient-to-br ${t.swatch} ring-1 ring-black/10`} />
                     <span className="font-medium text-slate-800">{t.name}</span>
                   </button>
                 ))}
               </div>
 
-              <div className="mt-4 mb-2 text-xs font-medium text-slate-600">
-                Hero layout
-              </div>
+              <div className="mt-4 mb-2 text-xs font-medium text-slate-600">Hero layout</div>
               <div className="flex gap-2">
                 {(
                   [
-                    { id: "collage", label: "Collage (products right)" },
-                    { id: "photo", label: "Photo (full bleed)" },
+                    { id: "photo", label: "Generated image (full bleed)" },
+                    { id: "collage", label: "Product collage" },
                   ] as const
                 ).map((option) => (
                   <button
@@ -572,17 +812,104 @@ export function BannerStudio() {
               </div>
 
               {heroMode === "photo" ? (
-                <label className="mt-3 block">
-                  <span className="mb-1 block text-xs font-medium text-slate-600">
-                    Hero photo URL
-                  </span>
-                  <input
-                    value={heroImage}
-                    onChange={(e) => setHeroImage(e.target.value)}
-                    placeholder="https://…/hero.jpg  (blank = first hero product)"
-                    className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm focus:border-brand-500 focus:outline-none"
-                  />
-                </label>
+                <div className="mt-3 space-y-3">
+                  <div className="flex items-center gap-3">
+                    <div className="h-16 w-28 shrink-0 overflow-hidden rounded-md bg-slate-200 ring-1 ring-slate-300">
+                      {heroImage ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img src={heroImage} alt="" className="h-full w-full object-cover" />
+                      ) : (
+                        <div className="flex h-full items-center justify-center text-[10px] text-slate-500">
+                          no image
+                        </div>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button variant="secondary" onClick={() => heroFileRef.current?.click()}>
+                        {heroImage ? "Replace image" : "Upload image"}
+                      </Button>
+                      {heroImage ? (
+                        <button
+                          type="button"
+                          className="text-xs font-medium text-slate-500 hover:text-slate-700"
+                          onClick={() => setHeroImage("")}
+                        >
+                          Clear
+                        </button>
+                      ) : null}
+                      <input
+                        ref={heroFileRef}
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        onChange={(e) => {
+                          void onHeroFile(e.target.files?.[0]);
+                          e.target.value = "";
+                        }}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="rounded-lg border border-slate-200 p-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-medium text-slate-600">Generate with AI</span>
+                      <Badge tone={aiConfigured ? "green" : aiConfigured === false ? "amber" : "blue"}>
+                        {aiConfigured ? "API key detected" : aiConfigured === false ? "No API key" : "Checking…"}
+                      </Badge>
+                    </div>
+                    <textarea
+                      value={heroPrompt}
+                      onChange={(e) => setHeroPrompt(e.target.value)}
+                      rows={4}
+                      className="mt-2 w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs leading-relaxed focus:border-brand-500 focus:outline-none"
+                      placeholder="Describe the hero image…"
+                    />
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      <Button onClick={() => void generateHero()} disabled={aiConfigured !== true || aiBusy || !heroPrompt.trim()}>
+                        {aiBusy ? "Generating… (10–30s)" : "Generate hero"}
+                      </Button>
+                      <Button variant="secondary" onClick={() => void copyPrompt()} disabled={!heroPrompt.trim()}>
+                        Copy prompt
+                      </Button>
+                      <Button
+                        variant="secondary"
+                        onClick={() => setHeroPrompt(suggestHeroPrompt(hero.headline, theme, heroTextSide))}
+                      >
+                        Reset prompt
+                      </Button>
+                    </div>
+                    {aiConfigured === false ? (
+                      <p className="mt-2 text-[11px] leading-relaxed text-slate-500">
+                        Set <code className="rounded bg-slate-100 px-1">OPENAI_API_KEY</code> in Vercel →
+                        Project → Settings → Environment Variables to enable. Until then: copy the prompt
+                        into Midjourney / DALL·E / Canva, then upload the result above.
+                      </p>
+                    ) : null}
+                  </div>
+
+                  <div className="flex items-center gap-2 text-xs">
+                    <span className="font-medium text-slate-600">Headline side</span>
+                    {(
+                      [
+                        { id: "right", label: "Right" },
+                        { id: "left", label: "Left" },
+                      ] as const
+                    ).map((option) => (
+                      <button
+                        key={option.id}
+                        type="button"
+                        onClick={() => setHeroTextSide(option.id)}
+                        className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
+                          heroTextSide === option.id
+                            ? "border-brand-500 bg-brand-50 text-brand-700"
+                            : "border-slate-200 text-slate-600 hover:border-slate-300"
+                        }`}
+                      >
+                        {option.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
               ) : (
                 <p className="mt-3 text-xs text-slate-500">
                   Uses the {heroProducts.length} product(s) ticked “hero”.{" "}
@@ -595,9 +922,7 @@ export function BannerStudio() {
 
             <div className="space-y-3">
               <label className="block">
-                <span className="mb-1 block text-xs font-medium text-slate-600">
-                  Hero headline
-                </span>
+                <span className="mb-1 block text-xs font-medium text-slate-600">Hero headline</span>
                 <input
                   value={hero.headline}
                   onChange={(e) => setHero((h) => ({ ...h, headline: e.target.value }))}
@@ -605,21 +930,15 @@ export function BannerStudio() {
                 />
               </label>
               <label className="block">
-                <span className="mb-1 block text-xs font-medium text-slate-600">
-                  Sub-headline
-                </span>
+                <span className="mb-1 block text-xs font-medium text-slate-600">Sub-headline</span>
                 <input
                   value={hero.subheadline}
-                  onChange={(e) =>
-                    setHero((h) => ({ ...h, subheadline: e.target.value }))
-                  }
+                  onChange={(e) => setHero((h) => ({ ...h, subheadline: e.target.value }))}
                   className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm focus:border-brand-500 focus:outline-none"
                 />
               </label>
               <label className="block">
-                <span className="mb-1 block text-xs font-medium text-slate-600">
-                  CTA label
-                </span>
+                <span className="mb-1 block text-xs font-medium text-slate-600">CTA label</span>
                 <input
                   value={hero.cta}
                   onChange={(e) => setHero((h) => ({ ...h, cta: e.target.value }))}
@@ -635,16 +954,27 @@ export function BannerStudio() {
                     onChange={(e) => setIncludeSection(e.target.checked)}
                     className="h-4 w-4 accent-brand-600"
                   />
-                  Add a section header banner
+                  Section header banners
                 </label>
                 {includeSection ? (
-                  <input
-                    value={sectionText}
-                    onChange={(e) => setSectionText(e.target.value)}
-                    className="mt-2 w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm focus:border-brand-500 focus:outline-none"
-                    placeholder="Make the Bride-To-Be Feel Special!"
-                  />
-                ) : null}
+                  <>
+                    <textarea
+                      value={sectionsText}
+                      onChange={(e) => setSectionsText(e.target.value)}
+                      rows={3}
+                      className="mt-2 w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm focus:border-brand-500 focus:outline-none"
+                      placeholder={"One header per line\nFlowers to Save the Day!"}
+                    />
+                    <p className="mt-1 text-[11px] text-slate-500">
+                      {sections.length} header{sections.length === 1 ? "" : "s"} spread evenly over{" "}
+                      {bodyProducts.length} body banners.
+                    </p>
+                  </>
+                ) : (
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Off by default — turn on for issues that use them.
+                  </p>
+                )}
               </div>
             </div>
           </div>
@@ -655,9 +985,7 @@ export function BannerStudio() {
       {products.length > 0 ? (
         <div>
           <div className="mb-3 flex items-baseline justify-between">
-            <h2 className="text-sm font-semibold tracking-tight text-slate-900">
-              5 · Output
-            </h2>
+            <h2 className="text-sm font-semibold tracking-tight text-slate-900">5 · Output</h2>
             <span className="text-xs text-slate-500">
               {banners.length} banner{banners.length === 1 ? "" : "s"} · click SVG
               for Figma / Canva, PNG for exact-size pixels
@@ -678,10 +1006,7 @@ export function BannerStudio() {
                     <Button variant="secondary" onClick={() => exportSvg(item)}>
                       SVG
                     </Button>
-                    <Button
-                      onClick={() => void exportPng(item)}
-                      disabled={busy !== null}
-                    >
+                    <Button onClick={() => void exportPng(item)} disabled={busy !== null}>
                       {busy === item.id ? "Rendering…" : "PNG"}
                     </Button>
                   </div>
@@ -716,9 +1041,7 @@ function ColumnSelect({
 }) {
   return (
     <label className="block">
-      <span className="mb-1.5 block text-xs font-medium text-slate-600">
-        {label}
-      </span>
+      <span className="mb-1.5 block text-xs font-medium text-slate-600">{label}</span>
       <select
         value={value}
         onChange={(e) => onChange(e.target.value)}

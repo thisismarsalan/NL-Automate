@@ -9,6 +9,35 @@ export interface Product {
   inBody: boolean;
   /** Include in the hero collage. */
   inHero: boolean;
+  /** Where this row came from — "high"/"low" when loaded from a campaign sheet. */
+  source?: "high" | "low" | "manual";
+  /** Shown under the name when a link could not be resolved. */
+  note?: string;
+}
+
+/**
+ * One row of the campaign planning sheet: a single newsletter issue with its
+ * headline, section copy and the product links split into "high" (gets a body
+ * banner) and "low" (spare pool).
+ */
+export interface CampaignIssue {
+  id: string;
+  date: string;
+  day: string;
+  heading: string;
+  /** Section header copy, e.g. ["A Sweet Surprise…", "Flowers to Save the Day!"]. */
+  steps: string[];
+  highLinks: string[];
+  lowLinks: string[];
+}
+
+export type HeroTextSide = "left" | "right";
+
+export interface ResolvedProduct {
+  url: string;
+  ok: boolean;
+  product?: Product;
+  error?: string;
 }
 
 export interface BannerTheme {
