@@ -65,7 +65,7 @@ endpoint cannot be used as an open proxy.
 - **Spreadsheets:** `.xlsx`, `.xls`, `.xlsm`, `.csv`, `.tsv`, `.ods` — parsed
   in-browser with SheetJS. The file itself is never uploaded.
 - **Hero image:** upload one you generated elsewhere, or generate in-app when
-  `OPENAI_API_KEY` is set (see below). A starter prompt is written from the
+  `GEMINI_API_KEY` is set (see below). A starter prompt is written from the
   headline and theme, with the subject pushed to the side opposite the text.
 - **Themes:** `TCS Signature` and `Blush Bloom` are transcribed from the
   existing newsletters (cream `#F7EDE3` + deep red `#8E1F2B`; blush `#FDF0EE` +
@@ -76,11 +76,12 @@ endpoint cannot be used as an open proxy.
 
 ### Optional: in-app hero generation
 
-Set `OPENAI_API_KEY` (Vercel → Project → Settings → Environment Variables) and
-the **Generate hero** button activates. Without it the button explains what to
-do and the **Copy prompt** path (Midjourney / DALL·E / Canva → upload) works
-today. `HERO_IMAGE_MODEL` overrides the model (`gpt-image-1` by default). The
-key is read only inside the server route.
+Set `GEMINI_API_KEY` (Vercel → Project → Settings → Environment Variables) and
+the **Generate hero** button activates — the image comes from Google Gemini
+(`gemini-2.5-flash-image`, 16:9, returned as a data URL). Without the key the
+button explains what to do and the **Copy prompt** path (Midjourney / DALL·E /
+Canva → upload) works today. `GEMINI_IMAGE_MODEL` overrides the model. The key
+is read only inside the server route.
 
 ### Why SVG is the interchange format
 
@@ -125,7 +126,7 @@ needs its own OAuth app. SVG solves both without credentials:
 
 ```jsonc
 // GET  /api/hero-image → { configured: boolean }
-// POST /api/hero-image { prompt } → { image, revisedPrompt, model }   // 501 without OPENAI_API_KEY
+// POST /api/hero-image { prompt } → { image, revisedPrompt, model }   // 501 without GEMINI_API_KEY
 ```
 
 `/api/banners` returns `422` when no product has `inBody: true`, `400` on
