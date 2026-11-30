@@ -4,12 +4,10 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 
 const NAV = [
-  { href: "/", label: "Dashboard", icon: "▦" },
+  { href: "/", label: "Design Studio", icon: "▦" },
   { href: "/banners", label: "Banner Studio", icon: "▣" },
-  { href: "/editor", label: "Editor", icon: "✎" },
+  { href: "/editor", label: "Email editor", icon: "✎" },
   { href: "/templates", label: "Templates", icon: "▤" },
-  { href: "/campaigns", label: "Campaigns", icon: "➤" },
-  { href: "/subscribers", label: "Subscribers", icon: "☰" },
 ] as const;
 
 export function Sidebar() {
@@ -23,7 +21,7 @@ export function Sidebar() {
         </span>
         <div className="leading-tight">
           <div className="text-sm font-semibold tracking-tight">NL-Automate</div>
-          <div className="text-[11px] text-slate-500">Newsletter studio</div>
+          <div className="text-[11px] text-slate-500">Design workspace</div>
         </div>
       </div>
 
