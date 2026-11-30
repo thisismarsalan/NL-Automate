@@ -47,3 +47,11 @@ body {
 .scroll-slim::-webkit-scrollbar-track {
   background: transparent;
 }
+
+/* Banner Studio: generated SVGs keep their 1600px viewBox but scale to the
+   preview column, so what you see is proportionally identical to the export. */
+.banner-frame .banner-canvas svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
