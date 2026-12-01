@@ -35,6 +35,16 @@ const WORKSPACES = [
     action: "Browse templates",
     featured: false,
   },
+  {
+    href: "/newsletter-automation",
+    number: "04",
+    title: "Newsletter Automation",
+    description:
+      "Discover live products, pair international and local listings, review four price-segmented lists, and export one Excel workbook.",
+    detail: "USD + actual PKR · Shopify matching · Four Excel lists",
+    action: "Select newsletter products",
+    featured: true,
+  },
 ];
 
 export default function HomePage() {
@@ -76,7 +86,7 @@ export default function HomePage() {
               Choose the workspace that fits what you want to create.
             </p>
           </div>
-          <div className="grid gap-4 xl:grid-cols-3">
+          <div className="grid gap-4 xl:grid-cols-2 2xl:grid-cols-4">
             {WORKSPACES.map((workspace) => (
               <Card
                 key={workspace.href}

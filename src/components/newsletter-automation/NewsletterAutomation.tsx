@@ -1,0 +1,531 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import * as XLSX from "xlsx";
+
+import { Badge, Button, Card, CardHeader, Input, PageHeader } from "@/components/ui";
+import type { ProductPair, StoreProduct } from "@/lib/newsletter-automation";
+
+interface AutomationSettings {
+  internationalUrl: string;
+  localUrl: string;
+  theme: string;
+  categories: string;
+  thresholdUsd: string;
+  quantity: string;
+  excludeCategories: string;
+  avoidPrevious: boolean;
+  historyDays: "7" | "14" | "30";
+  discountedOnly: boolean;
+  newsletterDate: string;
+  scheduleEnabled: boolean;
+  scheduleDay: string;
+  scheduleTime: string;
+  lastScheduledDate: string;
+}
+
+interface NewsletterHistory {
+  id: string;
+  createdAt: string;
+  newsletterDate: string;
+  theme: string;
+  thresholdUsd: number;
+  high: ProductPair[];
+  low: ProductPair[];
+  exportName: string;
+}
+
+function localDate() {
+  const date = new Date();
+  const offset = date.getTimezoneOffset() * 60_000;
+  return new Date(date.getTime() - offset).toISOString().slice(0, 10);
+}
+
+const SETTINGS_KEY = "nl-automate:newsletter-automation:settings:v1";
+const HISTORY_KEY = "nl-automate:newsletter-automation:history:v1";
+const DEFAULT_SETTINGS: AutomationSettings = {
+  internationalUrl: "https://int.sentimentsexpress.com/",
+  localUrl: "https://sentimentsexpress.com/",
+  theme: "",
+  categories: "",
+  thresholdUsd: "40",
+  quantity: "10",
+  excludeCategories: "",
+  avoidPrevious: false,
+  historyDays: "14",
+  discountedOnly: false,
+  newsletterDate: localDate(),
+  scheduleEnabled: false,
+  scheduleDay: "1",
+  scheduleTime: "09:00",
+  lastScheduledDate: "",
+};
+const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+
+type LocalValue<T> = T | ((previous: T) => T);
+
+function subscribeToStorage(key: string, callback: () => void) {
+  const eventName = `nl-automate-storage:${key}`;
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === key || event.key === null) callback();
+  };
+  window.addEventListener("storage", onStorage);
+  window.addEventListener(eventName, callback);
+  return () => {
+    window.removeEventListener("storage", onStorage);
+    window.removeEventListener(eventName, callback);
+  };
+}
+
+function getStoredValue(key: string, fallback: string) {
+  try {
+    return window.localStorage.getItem(key) ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function useLocalJson<T>(key: string, fallback: T): [T, (value: LocalValue<T>) => void] {
+  const defaultJson = useMemo(() => JSON.stringify(fallback), [fallback]);
+  const raw = useSyncExternalStore(
+    (callback) => subscribeToStorage(key, callback),
+    () => getStoredValue(key, defaultJson),
+    () => defaultJson
+  );
+  const value = useMemo(() => {
+    try { return JSON.parse(raw) as T; } catch { return fallback; }
+  }, [raw, fallback]);
+  const setValue = useCallback((next: LocalValue<T>) => {
+    const previousRaw = getStoredValue(key, JSON.stringify(fallback));
+    let previous: T;
+    try { previous = JSON.parse(previousRaw) as T; } catch { previous = fallback; }
+    const resolved = typeof next === "function" ? (next as (old: T) => T)(previous) : next;
+    try {
+      window.localStorage.setItem(key, JSON.stringify(resolved));
+      window.dispatchEvent(new Event(`nl-automate-storage:${key}`));
+    } catch { /* Storage can be disabled or full; keep the current page usable. */ }
+  }, [fallback, key]);
+  return [value, setValue];
+}
+
+function splitList(value: string): string[] {
+  return value.split(/[\n,;]+/).map((part) => part.trim()).filter(Boolean);
+}
+
+function money(value: number, currency: string): string {
+  try { return new Intl.NumberFormat(currency === "PKR" ? "en-PK" : "en-US", { style: "currency", currency, maximumFractionDigits: 2 }).format(value); }
+  catch { return `${currency} ${value.toFixed(2)}`; }
+}
+
+function safeFilePart(value: string) {
+  return value.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 45) || "newsletter";
+}
+
+function rowsForSheet(pairs: ProductPair[], website: "international" | "local", sequenceOffset = 0) {
+  const columns = [
+    "S.No.", "Product Name", "Actual Website Product Title", "Category", "SKU", "Product Identifier",
+    "Original Price", "Regular Price", "Selling Price", "Currency", "Discount %", "Product Link", "Image Link", "Stock Status",
+  ];
+  const rows: Record<string, string | number> [] = pairs.map((pair, index) => {
+    const product: StoreProduct = pair[website];
+    const canonicalName = pair.international.title;
+    return {
+      "S.No.": sequenceOffset + index + 1,
+      "Product Name": canonicalName,
+      "Actual Website Product Title": product.title,
+      Category: product.productType || product.tags[0] || "Uncategorized",
+      SKU: product.sku,
+      "Product Identifier": product.handle,
+      "Original Price": product.regularPrice,
+      "Regular Price": product.regularPrice,
+      "Selling Price": product.price,
+      Currency: product.currency,
+      "Discount %": product.discountPercent ? `${product.discountPercent}%` : "—",
+      "Product Link": product.url,
+      "Image Link": product.imageUrl,
+      "Stock Status": product.stockStatus,
+    };
+  });
+  const sheet = XLSX.utils.json_to_sheet(rows, { header: columns });
+  pairs.forEach((pair, index) => {
+    const product = pair[website];
+    const row = index + 2;
+    const productCell = XLSX.utils.encode_cell({ r: row - 1, c: columns.indexOf("Product Link") });
+    const imageCell = XLSX.utils.encode_cell({ r: row - 1, c: columns.indexOf("Image Link") });
+    if (product.url) sheet[productCell].l = { Target: product.url, Tooltip: "Open product page" };
+    if (product.imageUrl) sheet[imageCell].l = { Target: product.imageUrl, Tooltip: "Open product image" };
+  });
+  sheet["!cols"] = columns.map((column) => ({ wch: Math.max(14, Math.min(34, column.length + 4)) }));
+  return sheet;
+}
+
+function createWorkbook(high: ProductPair[], low: ProductPair[]) {
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, rowsForSheet(high, "international"), "International - High Price");
+  XLSX.utils.book_append_sheet(workbook, rowsForSheet(high, "local"), "Local - High Price");
+  XLSX.utils.book_append_sheet(workbook, rowsForSheet(low, "international"), "International - Low Price");
+  XLSX.utils.book_append_sheet(workbook, rowsForSheet(low, "local"), "Local - Low Price");
+  return workbook;
+}
+
+function downloadWorkbook(high: ProductPair[], low: ProductPair[], filename: string) {
+  const workbook = createWorkbook(high, low);
+  XLSX.writeFile(workbook, filename, { compression: true });
+}
+
+function moveItem(items: ProductPair[], index: number, step: -1 | 1) {
+  const nextIndex = index + step;
+  if (nextIndex < 0 || nextIndex >= items.length) return items;
+  const copy = [...items];
+  [copy[index], copy[nextIndex]] = [copy[nextIndex], copy[index]];
+  return copy;
+}
+
+function ProductCard({ pair, side, onRemove, onReplace, onMove, first, last, replacementCount }: {
+  pair: ProductPair;
+  side: "high" | "low";
+  onRemove: () => void;
+  onReplace: () => void;
+  onMove: (step: -1 | 1) => void;
+  first: boolean;
+  last: boolean;
+  replacementCount: number;
+}) {
+  const intl = pair.international;
+  const local = pair.local;
+  return (
+    <div className="grid gap-3 border-b border-slate-100 p-4 last:border-b-0 lg:grid-cols-[64px_1fr_1fr_auto] lg:items-center">
+      <div className="flex items-center gap-2 lg:block">
+        <span className="text-xs font-semibold text-slate-500">#{" "}</span>
+        <span className="font-mono text-sm font-semibold text-slate-800">{pair.id.slice(0, 8)}</span>
+      </div>
+      <div className="flex min-w-0 items-center gap-3">
+        {intl.imageUrl ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img src={intl.imageUrl} alt="" className="h-12 w-12 rounded-lg border border-slate-200 object-cover" />
+        ) : <div className="h-12 w-12 rounded-lg bg-slate-100" />}
+        <div className="min-w-0">
+          <div className="truncate text-sm font-semibold text-slate-900">{intl.title}</div>
+          <div className="mt-0.5 text-xs text-slate-500">Intl · {money(intl.price, "USD")} · {intl.productType || "Uncategorized"}</div>
+          <div className="mt-0.5 text-[11px] text-slate-500">{intl.stockStatus}{intl.discountPercent ? ` · ${intl.discountPercent}% off` : ""}</div>
+        </div>
+      </div>
+      <div className="flex min-w-0 items-center gap-3">
+        {local.imageUrl ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img src={local.imageUrl} alt="" className="h-12 w-12 rounded-lg border border-slate-200 object-cover" />
+        ) : <div className="h-12 w-12 rounded-lg bg-slate-100" />}
+        <div className="min-w-0">
+          <div className="truncate text-sm font-medium text-slate-800">{local.title}</div>
+          <div className="mt-0.5 text-xs text-slate-500">Local · {money(local.price, "PKR")} · {local.productType || "Uncategorized"}</div>
+          <div className="mt-0.5 text-[11px] text-slate-500">{local.stockStatus}{local.discountPercent ? ` · ${local.discountPercent}% off` : ""}</div>
+        </div>
+      </div>
+      <div className="flex flex-wrap items-center gap-1.5 lg:justify-end">
+        <Badge tone={pair.needsReview ? (pair.approved ? "green" : "amber") : "blue"}>
+          {pair.needsReview ? (pair.approved ? "Match approved" : "Review match") : `Matched · ${pair.matchMethod}`}
+        </Badge>
+        <button type="button" disabled={first} onClick={() => onMove(-1)} className="rounded-md border border-slate-200 px-2 py-1 text-xs text-slate-600 disabled:opacity-30" aria-label="Move product up">↑</button>
+        <button type="button" disabled={last} onClick={() => onMove(1)} className="rounded-md border border-slate-200 px-2 py-1 text-xs text-slate-600 disabled:opacity-30" aria-label="Move product down">↓</button>
+        <button type="button" disabled={!replacementCount} onClick={onReplace} className="rounded-md border border-brand-200 px-2 py-1 text-xs font-medium text-brand-700 disabled:opacity-40">Replace</button>
+        <button type="button" onClick={onRemove} className="rounded-md border border-rose-200 px-2 py-1 text-xs font-medium text-rose-700">Remove</button>
+        <span className="sr-only">{side} segment</span>
+      </div>
+    </div>
+  );
+}
+
+export function NewsletterAutomation() {
+  const [settings, setSettings] = useLocalJson(SETTINGS_KEY, DEFAULT_SETTINGS);
+  const [history, setHistory] = useLocalJson<NewsletterHistory[]>(HISTORY_KEY, []);
+  const [high, setHigh] = useState<ProductPair[]>([]);
+  const [low, setLow] = useState<ProductPair[]>([]);
+  const [candidates, setCandidates] = useState<ProductPair[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [status, setStatus] = useState("");
+  const [hasGenerated, setHasGenerated] = useState(false);
+  const [approved, setApproved] = useState(false);
+  const busyRef = useRef(false);
+
+  const updateSettings = useCallback((patch: Partial<AutomationSettings>) => {
+    setSettings((current) => ({ ...current, ...patch }));
+  }, [setSettings]);
+
+  const generate = useCallback(async (scheduled = false) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setLoading(true);
+    setError("");
+    setStatus(scheduled ? "Weekly run started — fetching fresh store data…" : "Fetching live products and matching both stores…");
+    const days = Number(settings.historyDays) || 14;
+    const cutoff = Date.now() - days * 24 * 60 * 60 * 1000;
+    const excludedPairIds = settings.avoidPrevious
+      ? history.filter((record) => {
+          const newsletterTime = Date.parse(`${record.newsletterDate}T00:00:00`);
+          const timestamp = Number.isNaN(newsletterTime) ? new Date(record.createdAt).getTime() : newsletterTime;
+          return timestamp >= cutoff;
+        }).flatMap((record) => [...record.high, ...record.low].map((pair) => pair.id))
+      : [];
+    try {
+      const response = await fetch("/api/newsletter-automation/discover", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          internationalUrl: settings.internationalUrl,
+          localUrl: settings.localUrl,
+          theme: settings.theme,
+          categories: splitList(settings.categories),
+          excludeCategories: splitList(settings.excludeCategories),
+          thresholdUsd: Number(settings.thresholdUsd),
+          quantity: Number(settings.quantity),
+          discountedOnly: settings.discountedOnly,
+          excludedPairIds,
+        }),
+      });
+      const data = await response.json() as {
+        pairs?: ProductPair[];
+        high?: ProductPair[];
+        low?: ProductPair[];
+        warnings?: string[];
+        error?: string;
+      };
+      if (!response.ok || !data.pairs || !data.high || !data.low) throw new Error(data.error ?? `Product discovery failed (${response.status}).`);
+      setCandidates(data.pairs);
+      setHigh(data.high);
+      setLow(data.low);
+      setHasGenerated(true);
+      setApproved(false);
+      setStatus(`${data.high.length} high-price and ${data.low.length} low-price matched pair(s) ready to review. ${data.warnings?.join(" ") ?? ""}`);
+      if (!data.high.length && !data.low.length) setStatus("No eligible matched products found. Try broader theme/category filters or a different threshold.");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not load product data.");
+      setStatus("");
+    } finally {
+      busyRef.current = false;
+      setLoading(false);
+    }
+  }, [history, settings]);
+
+  // Browser-side schedule: it runs only while this page is open. The saved
+  // schedule survives reloads and catches up when the page is opened that day.
+  useEffect(() => {
+    if (!settings.scheduleEnabled) return;
+    const checkSchedule = () => {
+      if (document.visibilityState !== "visible" || busyRef.current) return;
+      const now = new Date();
+      const today = localDate();
+      if (String(now.getDay()) !== settings.scheduleDay || settings.lastScheduledDate === today) return;
+      const [hour, minute] = settings.scheduleTime.split(":").map(Number);
+      if (now.getHours() < hour || (now.getHours() === hour && now.getMinutes() < minute)) return;
+      updateSettings({ lastScheduledDate: today });
+      void generate(true);
+    };
+    checkSchedule();
+    const timer = window.setInterval(checkSchedule, 60_000);
+    document.addEventListener("visibilitychange", checkSchedule);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", checkSchedule);
+    };
+  }, [generate, settings.lastScheduledDate, settings.scheduleDay, settings.scheduleEnabled, settings.scheduleTime, updateSettings]);
+
+  const allSelectedIds = useMemo(() => new Set([...high, ...low].map((pair) => pair.id)), [high, low]);
+  const replacementOptions = useCallback((segment: "high" | "low", currentId: string) => {
+    const threshold = Number(settings.thresholdUsd) || 40;
+    return candidates.filter((pair) => {
+      if (pair.id === currentId || allSelectedIds.has(pair.id) || (pair.needsReview && !pair.approved)) return false;
+      return segment === "high" ? pair.international.price >= threshold : pair.international.price < threshold;
+    }).sort((a, b) => b.relevance - a.relevance);
+  }, [allSelectedIds, candidates, settings.thresholdUsd]);
+
+  const replacePair = useCallback((segment: "high" | "low", index: number) => {
+    const current = segment === "high" ? high : low;
+    const candidatesForSlot = replacementOptions(segment, current[index].id);
+    if (!candidatesForSlot.length) return;
+    const update = (items: ProductPair[]) => items.map((item, itemIndex) => itemIndex === index ? candidatesForSlot[0] : item);
+    if (segment === "high") setHigh(update); else setLow(update);
+  }, [high, low, replacementOptions]);
+
+  const approveUncertain = useCallback((pair: ProductPair) => {
+    const approvedPair = { ...pair, approved: true };
+    setCandidates((items) => items.map((item) => item.id === pair.id ? approvedPair : item));
+    const threshold = Number(settings.thresholdUsd) || 40;
+    if (pair.international.price >= threshold) {
+      setHigh((items) => items.length < Number(settings.quantity) && !items.some((item) => item.id === pair.id) ? [...items, approvedPair] : items);
+    } else {
+      setLow((items) => items.length < Number(settings.quantity) && !items.some((item) => item.id === pair.id) ? [...items, approvedPair] : items);
+    }
+  }, [settings.quantity, settings.thresholdUsd]);
+
+  const approveAndExport = useCallback(() => {
+    if (!high.length && !low.length) return;
+    const date = settings.newsletterDate || new Date().toISOString().slice(0, 10);
+    const fileName = `newsletter-products-${date}-${safeFilePart(settings.theme)}.xlsx`;
+    downloadWorkbook(high, low, fileName);
+    const entry: NewsletterHistory = {
+      id: crypto.randomUUID(),
+      createdAt: new Date().toISOString(),
+      newsletterDate: date,
+      theme: settings.theme,
+      thresholdUsd: Number(settings.thresholdUsd) || 40,
+      high,
+      low,
+      exportName: fileName,
+    };
+    setHistory((items) => [entry, ...items].slice(0, 30));
+    setApproved(true);
+    setStatus(`Approved and downloaded ${fileName}. Selection saved in this browser's history.`);
+  }, [high, low, setHistory, settings]);
+
+  const activeCategories = useMemo(() => [...new Set(candidates.map((pair) => pair.international.productType).filter(Boolean))].sort(), [candidates]);
+  const reviewedPairs = useMemo(() => candidates.filter((pair) => pair.needsReview && !pair.approved && !allSelectedIds.has(pair.id)), [allSelectedIds, candidates]);
+
+  return (
+    <>
+      <PageHeader
+        title="Newsletter Automation"
+        description="Discover live Shopify products, match them across international and local stores, then review and export four synchronized product lists."
+        action={<Badge tone="blue">USD threshold · actual local PKR prices</Badge>}
+      />
+      <div className="space-y-6 px-5 py-6 md:px-8">
+        <Card>
+          <CardHeader title="1 · Set up this newsletter" description="Website URLs and defaults are saved in this browser. Store feeds are checked fresh each time." />
+          <div className="grid gap-4 p-5 sm:grid-cols-2 xl:grid-cols-3">
+            <Input label="International website URL (USD)" type="url" value={settings.internationalUrl} onChange={(event) => updateSettings({ internationalUrl: event.target.value })} placeholder="https://int.example.com/" />
+            <Input label="Local website URL (PKR)" type="url" value={settings.localUrl} onChange={(event) => updateSettings({ localUrl: event.target.value })} placeholder="https://example.com/" />
+            <Input label="Newsletter date" type="date" value={settings.newsletterDate} onChange={(event) => updateSettings({ newsletterDate: event.target.value })} />
+            <Input label="Theme / campaign" value={settings.theme} onChange={(event) => updateSettings({ theme: event.target.value })} placeholder="e.g. Eid gifts, birthday, wedding" />
+            <label className="block">
+              <span className="mb-1.5 block text-xs font-medium text-slate-600">Include categories (optional, comma separated)</span>
+              <input list="newsletter-categories" value={settings.categories} onChange={(event) => updateSettings({ categories: event.target.value })} placeholder="Cakes, Flowers, Hampers" className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-100" />
+              <datalist id="newsletter-categories">{activeCategories.map((category) => <option value={category} key={category} />)}</datalist>
+            </label>
+            <Input label="Exclude categories (optional)" value={settings.excludeCategories} onChange={(event) => updateSettings({ excludeCategories: event.target.value })} placeholder="e.g. Add-ons, Gift cards" />
+            <Input label="High-price threshold (USD)" type="number" min="0" step="0.01" value={settings.thresholdUsd} onChange={(event) => updateSettings({ thresholdUsd: event.target.value })} />
+            <Input label="Products per newsletter" type="number" min="1" max="100" value={settings.quantity} onChange={(event) => updateSettings({ quantity: event.target.value })} />
+            <label className="flex items-center gap-2 self-end rounded-lg border border-slate-200 px-3 py-2.5 text-sm text-slate-700">
+              <input type="checkbox" checked={settings.discountedOnly} onChange={(event) => updateSettings({ discountedOnly: event.target.checked })} className="h-4 w-4 accent-brand-600" />
+              International products must be discounted
+            </label>
+            <label className="flex items-center gap-2 self-end rounded-lg border border-slate-200 px-3 py-2.5 text-sm text-slate-700">
+              <input type="checkbox" checked={settings.avoidPrevious} onChange={(event) => updateSettings({ avoidPrevious: event.target.checked })} className="h-4 w-4 accent-brand-600" />
+              Avoid products selected recently
+            </label>
+            <label className="block">
+              <span className="mb-1.5 block text-xs font-medium text-slate-600">Exclusion lookback</span>
+              <select value={settings.historyDays} disabled={!settings.avoidPrevious} onChange={(event) => updateSettings({ historyDays: event.target.value as AutomationSettings["historyDays"] })} className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm disabled:bg-slate-50">
+                <option value="7">Previous 7 days</option><option value="14">Previous 14 days</option><option value="30">Previous 30 days</option>
+              </select>
+            </label>
+          </div>
+          <div className="border-t border-slate-100 px-5 py-4">
+            <div className="flex flex-wrap items-center gap-3">
+              <Button onClick={() => void generate()} disabled={loading || !settings.internationalUrl || !settings.localUrl}>
+                {loading ? "Finding products…" : "Generate Now"}
+              </Button>
+              <span className="text-xs text-slate-500">Only live products returned by the two Shopify stores are used. No product details are invented.</span>
+            </div>
+            {error ? <p role="alert" className="mt-3 rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-700">{error}</p> : null}
+            {status ? <p role="status" className="mt-3 rounded-lg bg-brand-50 px-3 py-2 text-sm text-brand-800">{status}</p> : null}
+          </div>
+        </Card>
+
+        <Card>
+          <CardHeader title="Weekly generation" description="Save a preferred weekday and time for fresh product discovery." action={<Badge tone={settings.scheduleEnabled ? "green" : "slate"}>{settings.scheduleEnabled ? "Enabled in this browser" : "Not scheduled"}</Badge>} />
+          <div className="flex flex-wrap items-end gap-4 p-5">
+            <label className="flex items-center gap-2 pb-2 text-sm text-slate-700"><input type="checkbox" checked={settings.scheduleEnabled} onChange={(event) => updateSettings({ scheduleEnabled: event.target.checked })} className="h-4 w-4 accent-brand-600" />Schedule weekly</label>
+            <label className="block"><span className="mb-1.5 block text-xs font-medium text-slate-600">Day</span><select value={settings.scheduleDay} onChange={(event) => updateSettings({ scheduleDay: event.target.value })} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm">{WEEKDAYS.map((day, index) => <option key={day} value={index}>{day}</option>)}</select></label>
+            <Input label="Time (this device's timezone)" type="time" value={settings.scheduleTime} onChange={(event) => updateSettings({ scheduleTime: event.target.value })} className="w-36" />
+            <p className="max-w-xl text-xs leading-5 text-amber-800">This browser-only schedule runs only while this page is open (or when opened after the scheduled time that day). For unattended weekly runs while the browser is closed, a server scheduler plus persistent database is required; this project does not have those configured.</p>
+          </div>
+        </Card>
+
+        {hasGenerated ? (
+          <>
+            {reviewedPairs.length ? <Card>
+              <CardHeader title={`2 · Review uncertain matches · ${reviewedPairs.length}`} description="Similarity matches are not silently paired. Check the actual titles and approve only when they are the same product." />
+              <div className="divide-y divide-slate-100">
+                {reviewedPairs.slice(0, 40).map((pair) => <div key={pair.id} className="flex flex-wrap items-center justify-between gap-3 p-4">
+                  <div className="min-w-0"><div className="text-sm font-medium text-slate-800">{pair.international.title} <span className="text-slate-400">↔</span> {pair.local.title}</div><div className="mt-1 text-xs text-slate-500">Similarity {Math.round(pair.confidence * 100)}% · {pair.international.sku || "No intl SKU"} / {pair.local.sku || "No local SKU"}</div></div>
+                  <Button variant="secondary" onClick={() => approveUncertain(pair)}>Approve this pair</Button>
+                </div>)}
+              </div>
+            </Card> : null}
+            <NewsletterList title="3 · Newsletter 1 — International · High price" subtitle={`International price ≥ ${money(Number(settings.thresholdUsd) || 40, "USD")} · local counterpart kept in matching sequence`} pairs={high} segment="high" onUpdate={setHigh} replacementOptions={replacementOptions} onReplace={replacePair} />
+            <NewsletterList title="4 · Newsletter 2 — Local · High price" subtitle="Actual local-store PKR prices · synchronized with International High Price" pairs={high} segment="high" onUpdate={setHigh} replacementOptions={replacementOptions} onReplace={replacePair} localView />
+            <NewsletterList title={`5 · Newsletter 3 — International · Low price`} subtitle={`International price < ${money(Number(settings.thresholdUsd) || 40, "USD")} · local counterpart kept in matching sequence`} pairs={low} segment="low" onUpdate={setLow} replacementOptions={replacementOptions} onReplace={replacePair} />
+            <NewsletterList title="6 · Newsletter 4 — Local · Low price" subtitle="Actual local-store PKR prices · synchronized with International Low Price" pairs={low} segment="low" onUpdate={setLow} replacementOptions={replacementOptions} onReplace={replacePair} localView />
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-brand-200 bg-brand-50 p-4">
+              <div><div className="text-sm font-semibold text-brand-950">Review all four synchronized lists</div><div className="mt-1 text-xs text-brand-800">Replacements and ordering apply to both storefronts in that segment.</div>{approved ? <Badge tone="green">Approved & exported</Badge> : null}</div>
+              <div className="flex gap-2"><Button variant="secondary" onClick={() => void generate()} disabled={loading}>{loading ? "Regenerating…" : "Regenerate"}</Button><Button onClick={approveAndExport} disabled={loading || (!high.length && !low.length)}>Approve & download Excel</Button></div>
+            </div>
+          </>
+        ) : null}
+
+        <Card>
+          <CardHeader title={`Newsletter history · ${history.length}`} description="History is saved only in this browser. Download a past workbook again when needed." />
+          {history.length ? <div className="divide-y divide-slate-100">{history.map((entry) => <div key={entry.id} className="flex flex-wrap items-center justify-between gap-3 px-5 py-3"><div><div className="text-sm font-medium text-slate-800">{entry.newsletterDate} · {entry.theme || "Unthemed campaign"}</div><div className="mt-0.5 text-xs text-slate-500">{entry.high.length} high · {entry.low.length} low · ${entry.thresholdUsd} threshold · {new Date(entry.createdAt).toLocaleString()}</div><div className="mt-0.5 text-[11px] text-slate-400">{entry.exportName}</div></div><Button variant="secondary" onClick={() => downloadWorkbook(entry.high, entry.low, entry.exportName)}>Download again</Button></div>)}</div> : <p className="px-5 py-5 text-sm text-slate-500">No approved newsletters yet. After reviewing a selection, export it to save it here.</p>}
+        </Card>
+      </div>
+    </>
+  );
+}
+
+function LocalProductPreview({ pair, index }: { pair: ProductPair; index: number }) {
+  return (
+    <div className="grid gap-3 border-b border-slate-100 bg-slate-50/70 p-4 sm:grid-cols-[44px_56px_1fr_1fr_auto] sm:items-center">
+      <Badge tone="blue">#{index + 1}</Badge>
+      {pair.local.imageUrl ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img src={pair.local.imageUrl} alt="" className="h-12 w-12 rounded-lg border border-slate-200 object-cover" />
+      ) : <div className="h-12 w-12 rounded-lg bg-slate-200" />}
+      <div className="min-w-0">
+        <div className="truncate text-sm font-semibold text-slate-900">{pair.international.title}</div>
+        <div className="truncate text-xs text-slate-500">Actual local title: {pair.local.title}</div>
+      </div>
+      <div>
+        <div className="text-sm font-medium text-slate-800">{money(pair.local.price, "PKR")}</div>
+        <div className="text-xs text-slate-500">{pair.local.productType || "Uncategorized"} · {pair.local.stockStatus}{pair.local.discountPercent ? ` · ${pair.local.discountPercent}% off` : ""}</div>
+      </div>
+      <a href={pair.local.url} target="_blank" rel="noreferrer" className="text-xs font-medium text-brand-700 underline">Open local product</a>
+    </div>
+  );
+}
+
+function NewsletterList({ title, subtitle, pairs, segment, onUpdate, replacementOptions, onReplace, localView = false }: {
+  title: string;
+  subtitle: string;
+  pairs: ProductPair[];
+  segment: "high" | "low";
+  onUpdate: (updater: (items: ProductPair[]) => ProductPair[]) => void;
+  replacementOptions: (segment: "high" | "low", currentId: string) => ProductPair[];
+  onReplace: (segment: "high" | "low", index: number) => void;
+  localView?: boolean;
+}) {
+  return (
+    <Card>
+      <CardHeader title={title} description={`${subtitle} · ${pairs.length} products`} />
+      {pairs.length ? (
+        <div className="divide-y divide-slate-100">
+          {pairs.map((pair, index) => (
+            <div key={pair.id}>
+              {localView ? <LocalProductPreview pair={pair} index={index} /> : (
+                <ProductCard
+                  pair={pair}
+                  side={segment}
+                  first={index === 0}
+                  last={index === pairs.length - 1}
+                  replacementCount={replacementOptions(segment, pair.id).length}
+                  onRemove={() => onUpdate((items) => items.filter((_, itemIndex) => itemIndex !== index))}
+                  onReplace={() => onReplace(segment, index)}
+                  onMove={(step) => onUpdate((items) => moveItem(items, index, step))}
+                />
+              )}
+            </div>
+          ))}
+        </div>
+      ) : <p className="px-5 py-5 text-sm text-slate-500">No products in this segment yet. Regenerate with broader filters or approve a reviewed match.</p>}
+    </Card>
+  );
+}
