@@ -402,6 +402,42 @@ export function BannerStudio() {
     [flash]
   );
 
+  const pasteHeroImage = useCallback(async () => {
+    if (!navigator.clipboard?.read) {
+      flash("Clipboard image access is unavailable here. Copy an image, then press Ctrl+V while Banner Studio is open.");
+      return;
+    }
+    try {
+      const items = await navigator.clipboard.read();
+      for (const item of items) {
+        const imageType = item.types.find((type) => type.startsWith("image/"));
+        if (!imageType) continue;
+        const blob = await item.getType(imageType);
+        const extension = imageType.split("/")[1]?.replace("jpeg", "jpg") || "png";
+        await onHeroFile(new File([blob], `pasted-image.${extension}`, { type: imageType }));
+        return;
+      }
+      flash("No image found in the clipboard. Copy an image first, then paste again.");
+    } catch {
+      flash("Could not read the clipboard. Allow clipboard access, or copy the image and press Ctrl+V.");
+    }
+  }, [flash, onHeroFile]);
+
+  useEffect(() => {
+    if (heroMode !== "photo") return;
+    const handlePaste = (event: ClipboardEvent) => {
+      const target = event.target;
+      if (target instanceof HTMLElement && (target.isContentEditable || target.closest("input, textarea, [contenteditable='true']"))) return;
+      const imageItem = Array.from(event.clipboardData?.items ?? []).find((item) => item.type.startsWith("image/"));
+      const imageFile = imageItem?.getAsFile();
+      if (!imageFile) return;
+      event.preventDefault();
+      void onHeroFile(imageFile);
+    };
+    window.addEventListener("paste", handlePaste);
+    return () => window.removeEventListener("paste", handlePaste);
+  }, [heroMode, onHeroFile]);
+
   const generateHero = useCallback(async () => {
     setAiBusy(true);
     try {
@@ -992,6 +1028,7 @@ export function BannerStudio() {
                       <Button variant="secondary" onClick={() => heroFileRef.current?.click()}>
                         {heroImage ? "Replace image" : "Upload image"}
                       </Button>
+                      <Button variant="secondary" onClick={() => void pasteHeroImage()}>Paste image</Button>
                       {heroImage ? (
                         <button
                           type="button"
@@ -1013,6 +1050,7 @@ export function BannerStudio() {
                       />
                     </div>
                   </div>
+                  <p className="text-[11px] text-slate-500">You can also paste an image from the clipboard with Ctrl+V (⌘+V on Mac), outside a text field.</p>
 
                   <div className="rounded-lg border border-slate-200 p-3">
                     <div className="flex items-center justify-between gap-2">
