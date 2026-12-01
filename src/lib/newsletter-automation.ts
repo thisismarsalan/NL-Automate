@@ -289,10 +289,30 @@ function categoryMatches(product: StoreProduct, requested: string[]): boolean {
   return requested.some((category) => haystack.includes(normalizedText(category)));
 }
 
+const CAMPAIGN_KEYWORDS: Record<string, string[]> = {
+  birthday: ["birthday", "birthdays", "bday", "birthday gift", "birthday gifts"],
+  eid: ["eid", "eid ul fitr", "eid ul adha", "ramadan"],
+  wedding: ["wedding", "bridal", "engagement"],
+  anniversary: ["anniversary", "anniversaries"],
+  "valentines day": ["valentine", "valentines day", "valentine's day"],
+  "mothers day": ["mothers day", "mother's day", "mothers", "mom"],
+  "fathers day": ["fathers day", "father's day", "fathers", "dad"],
+  congratulations: ["congratulations", "congrats", "well done"],
+  "get well soon": ["get well", "get well soon", "recovery"],
+  "new baby": ["new baby", "baby shower", "newborn"],
+  graduation: ["graduation", "graduate", "graduating"],
+};
+
 function relevanceScore(product: StoreProduct, theme: string): number {
   const query = normalizedText(theme);
   if (!query) return 1;
   const body = normalizedText(productText(product));
+  const campaignTerms = CAMPAIGN_KEYWORDS[query];
+  if (campaignTerms) {
+    const matches = campaignTerms.filter((term) => body.includes(normalizedText(term)));
+    if (!matches.length) return 0;
+    return 1 + (body.includes(query) ? 2 : 0) + matches.length / campaignTerms.length;
+  }
   const queryTokens = [...tokens(query)];
   const matched = queryTokens.filter((token) => body.includes(token)).length;
   const phraseBonus = body.includes(query) ? 2 : 0;
