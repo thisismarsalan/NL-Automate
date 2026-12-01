@@ -6,7 +6,10 @@ import * as XLSX from "xlsx";
 import { Badge, Button, Card, CardHeader, Input, PageHeader } from "@/components/ui";
 import type { ProductPair, StoreProduct } from "@/lib/newsletter-automation";
 
+type NewsletterExportFormat = "xlsx" | "pdf" | "docx";
+
 interface AutomationSettings {
+  exportFormat: NewsletterExportFormat;
   internationalUrl: string;
   localUrl: string;
   theme: string;
@@ -31,6 +34,7 @@ interface NewsletterHistory {
   high: ProductPair[];
   low: ProductPair[];
   exportName: string;
+  exportFormat?: NewsletterExportFormat;
 }
 
 function localDate() {
@@ -43,6 +47,7 @@ const SETTINGS_KEY = "nl-automate:newsletter-automation:settings:v1";
 const HISTORY_KEY = "nl-automate:newsletter-automation:history:v1";
 const SEEN_PAIR_IDS_KEY = "nl-automate:newsletter-automation:seen-pairs:v1";
 const DEFAULT_SETTINGS: AutomationSettings = {
+  exportFormat: "xlsx",
   internationalUrl: "https://int.sentimentsexpress.com/",
   localUrl: "https://sentimentsexpress.com/",
   theme: "",
@@ -166,6 +171,140 @@ function downloadWorkbook(high: ProductPair[], low: ProductPair[], filename: str
   XLSX.writeFile(workbook, filename, { compression: true });
 }
 
+function saveBlob(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+async function downloadPdf(high: ProductPair[], low: ProductPair[], filename: string, theme: string, date: string) {
+  const [{ jsPDF }, { default: autoTable }] = await Promise.all([import("jspdf"), import("jspdf-autotable")]);
+  const pdf = new jsPDF({ orientation: "landscape", unit: "pt", format: "a4" });
+  let cursorY = 46;
+
+  pdf.setFont("helvetica", "bold");
+  pdf.setFontSize(19);
+  pdf.text("Newsletter Products", 36, cursorY);
+  cursorY += 20;
+  pdf.setFont("helvetica", "normal");
+  pdf.setFontSize(10);
+  pdf.text(`Campaign: ${theme || "Unthemed"}    Date: ${date}`, 36, cursorY);
+  cursorY += 24;
+
+  const addSegment = (title: string, pairs: ProductPair[]) => {
+    if (!pairs.length) return;
+    if (cursorY > pdf.internal.pageSize.getHeight() - 70) {
+      pdf.addPage();
+      cursorY = 40;
+    }
+    pdf.setFont("helvetica", "bold");
+    pdf.setFontSize(13);
+    pdf.text(title, 36, cursorY);
+    cursorY += 8;
+    autoTable(pdf, {
+      startY: cursorY,
+      margin: { left: 36, right: 36 },
+      head: [["Product Name", "Image Link", "Product Link", "Dollar Price", "PKR Price"]],
+      body: pairs.map((pair) => [
+        pair.international.title,
+        pair.international.imageUrl ? "View image" : "—",
+        pair.international.url || pair.local.url ? "International | Local" : "—",
+        money(pair.international.price, "USD"),
+        money(pair.local.price, "PKR"),
+      ]),
+      theme: "grid",
+      styles: { font: "helvetica", fontSize: 8, cellPadding: 5, overflow: "linebreak" },
+      headStyles: { fillColor: [30, 64, 110], textColor: 255 },
+      columnStyles: { 0: { cellWidth: 250 }, 1: { cellWidth: 72 }, 2: { cellWidth: 118 }, 3: { cellWidth: 92 }, 4: { cellWidth: 92 } },
+      didDrawCell: ({ section, column, row, cell, doc }) => {
+        if (section !== "body") return;
+        const pair = pairs[row.index];
+        if (!pair) return;
+        if (column.index === 1 && pair.international.imageUrl) {
+          doc.link(cell.x, cell.y, cell.width, cell.height, { url: pair.international.imageUrl });
+        }
+        if (column.index === 2) {
+          const halfWidth = cell.width / 2;
+          if (pair.international.url) doc.link(cell.x, cell.y, halfWidth, cell.height, { url: pair.international.url });
+          if (pair.local.url) doc.link(cell.x + halfWidth, cell.y, halfWidth, cell.height, { url: pair.local.url });
+        }
+      },
+    });
+    const lastTable = (pdf as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable;
+    cursorY = (lastTable?.finalY ?? cursorY) + 22;
+  };
+
+  addSegment("High price products", high);
+  addSegment("Low price products", low);
+  pdf.save(filename);
+}
+
+async function downloadWord(high: ProductPair[], low: ProductPair[], filename: string, theme: string, date: string) {
+  const {
+    Document, Packer, Paragraph, TextRun, Table, TableRow, TableCell, ExternalHyperlink,
+    HeadingLevel, PageOrientation, WidthType,
+  } = await import("docx");
+  const widths = [4800, 1400, 2600, 2600, 2600];
+  const makeTable = (pairs: ProductPair[]) => {
+    const headers = ["Product Name", "Image Link", "Product Link", "Dollar Price", "PKR Price"];
+    const headerRow = new TableRow({ children: headers.map((header, index) => new TableCell({
+      children: [new Paragraph({ children: [new TextRun({ text: header, bold: true })] })],
+      width: { size: widths[index], type: WidthType.DXA },
+      shading: { fill: "DCE7F5" },
+    })) });
+    const rows = pairs.map((pair) => {
+      const imageChildren = pair.international.imageUrl
+        ? [new ExternalHyperlink({ children: [new TextRun({ text: "View image", style: "Hyperlink" })], link: pair.international.imageUrl })]
+        : [new TextRun("—")];
+      const productChildren = [
+        ...(pair.international.url ? [new ExternalHyperlink({ children: [new TextRun({ text: "International", style: "Hyperlink" })], link: pair.international.url })] : []),
+        ...(pair.international.url && pair.local.url ? [new TextRun(" | ")] : []),
+        ...(pair.local.url ? [new ExternalHyperlink({ children: [new TextRun({ text: "Local", style: "Hyperlink" })], link: pair.local.url })] : []),
+        ...(!pair.international.url && !pair.local.url ? [new TextRun("—")] : []),
+      ];
+      const values = [
+        [new TextRun(pair.international.title)],
+        imageChildren,
+        productChildren,
+        [new TextRun(money(pair.international.price, "USD"))],
+        [new TextRun(money(pair.local.price, "PKR"))],
+      ];
+      return new TableRow({ children: values.map((children, index) => new TableCell({
+        children: [new Paragraph({ children })],
+        width: { size: widths[index], type: WidthType.DXA },
+      })) });
+    });
+    return new Table({ rows: [headerRow, ...rows], width: { size: widths.reduce((sum, width) => sum + width, 0), type: WidthType.DXA }, columnWidths: widths });
+  };
+
+  const children: (import("docx").Paragraph | import("docx").Table)[] = [
+    new Paragraph({ text: "Newsletter Products", heading: HeadingLevel.TITLE }),
+    new Paragraph({ children: [new TextRun({ text: `Campaign: ${theme || "Unthemed"}    Date: ${date}`, color: "475569" })] }),
+  ];
+  if (high.length) children.push(new Paragraph({ text: "High price products", heading: HeadingLevel.HEADING_1 }), makeTable(high));
+  if (low.length) children.push(new Paragraph({ text: "Low price products", heading: HeadingLevel.HEADING_1 }), makeTable(low));
+
+  const document = new Document({ sections: [{
+    properties: { page: {
+      size: { width: 16838, height: 11906, orientation: PageOrientation.LANDSCAPE },
+      margin: { top: 720, right: 720, bottom: 720, left: 720 },
+    } },
+    children,
+  }] });
+  saveBlob(await Packer.toBlob(document), filename);
+}
+
+async function downloadNewsletterFile(high: ProductPair[], low: ProductPair[], filename: string, format: NewsletterExportFormat, theme: string, date: string) {
+  if (format === "xlsx") downloadWorkbook(high, low, filename);
+  else if (format === "pdf") await downloadPdf(high, low, filename, theme, date);
+  else await downloadWord(high, low, filename, theme, date);
+}
+
 function moveItem(items: ProductPair[], index: number, step: -1 | 1) {
   const nextIndex = index + step;
   if (nextIndex < 0 || nextIndex >= items.length) return items;
@@ -240,6 +379,7 @@ export function NewsletterAutomation() {
   const [status, setStatus] = useState("");
   const [hasGenerated, setHasGenerated] = useState(false);
   const [approved, setApproved] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [categoryDraft, setCategoryDraft] = useState("");
   const busyRef = useRef(false);
 
@@ -357,25 +497,45 @@ export function NewsletterAutomation() {
     }
   }, [setSeenPairIds, settings.quantity, settings.thresholdUsd]);
 
-  const approveAndExport = useCallback(() => {
-    if (!high.length && !low.length) return;
+  const approveAndExport = useCallback(async () => {
+    if ((!high.length && !low.length) || exporting) return;
+    setExporting(true);
+    setError("");
+    setStatus("Preparing your selected file format…");
     const date = settings.newsletterDate || new Date().toISOString().slice(0, 10);
-    const fileName = `newsletter-products-${date}-${safeFilePart(settings.theme)}.xlsx`;
-    downloadWorkbook(high, low, fileName);
-    const entry: NewsletterHistory = {
-      id: crypto.randomUUID(),
-      createdAt: new Date().toISOString(),
-      newsletterDate: date,
-      theme: settings.theme,
-      thresholdUsd: Number(settings.thresholdUsd) || 40,
-      high,
-      low,
-      exportName: fileName,
-    };
-    setHistory((items) => [entry, ...items].slice(0, 30));
-    setApproved(true);
-    setStatus(`Approved and downloaded ${fileName}. Selection saved in this browser's history.`);
-  }, [high, low, setHistory, settings]);
+    const exportFormat = settings.exportFormat ?? "xlsx";
+    const fileName = `newsletter-products-${date}-${safeFilePart(settings.theme)}.${exportFormat}`;
+    try {
+      await downloadNewsletterFile(high, low, fileName, exportFormat, settings.theme, date);
+      const entry: NewsletterHistory = {
+        id: crypto.randomUUID(),
+        createdAt: new Date().toISOString(),
+        newsletterDate: date,
+        theme: settings.theme,
+        thresholdUsd: Number(settings.thresholdUsd) || 40,
+        high,
+        low,
+        exportName: fileName,
+        exportFormat,
+      };
+      setHistory((items) => [entry, ...items].slice(0, 30));
+      setApproved(true);
+      setStatus(`Approved and downloaded ${fileName}. Selection saved in this browser's history.`);
+    } catch (cause) {
+      setStatus("");
+      setError(cause instanceof Error ? cause.message : "The file could not be created. Please try again.");
+    } finally {
+      setExporting(false);
+    }
+  }, [exporting, high, low, setHistory, settings]);
+
+  const downloadHistoryEntry = useCallback(async (entry: NewsletterHistory) => {
+    try {
+      await downloadNewsletterFile(entry.high, entry.low, entry.exportName, entry.exportFormat ?? "xlsx", entry.theme, entry.newsletterDate);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "The saved file could not be recreated.");
+    }
+  }, []);
 
   const deleteHistoryEntry = useCallback((id: string) => {
     if (!window.confirm("Delete this newsletter from history? This will not reset the no-repeat product list.")) return;
@@ -459,7 +619,7 @@ export function NewsletterAutomation() {
           </div>
           <div className="border-t border-slate-100 px-5 py-4">
             <div className="flex flex-wrap items-center gap-3">
-              <Button onClick={() => void generate()} disabled={loading || !settings.internationalUrl || !settings.localUrl}>
+              <Button onClick={() => void generate()} disabled={loading || exporting || !settings.internationalUrl || !settings.localUrl}>
                 {loading ? "Finding products…" : "Generate Now"}
               </Button>
               <span className="text-xs text-slate-500">Only live products returned by the two Shopify stores are used. No product details are invented.</span>
@@ -494,14 +654,18 @@ export function NewsletterAutomation() {
             <NewsletterList title="4 · International · Low price" subtitle={`International price < ${money(Number(settings.thresholdUsd) || 40, "USD")} · local counterpart is synced in the Excel export`} pairs={low} segment="low" onUpdate={setLow} replacementOptions={replacementOptions} onReplace={replacePair} />
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-brand-200 bg-brand-50 p-4">
               <div><div className="text-sm font-semibold text-brand-950">Review the two international price lists</div><div className="mt-1 text-xs text-brand-800">Local product matches stay synchronized and are included in the Excel export.</div>{approved ? <Badge tone="green">Approved & exported</Badge> : null}</div>
-              <div className="flex gap-2"><Button variant="secondary" onClick={() => void generate()} disabled={loading}>{loading ? "Regenerating…" : "Regenerate"}</Button><Button onClick={approveAndExport} disabled={loading || (!high.length && !low.length)}>Approve & download Excel</Button></div>
+              <div className="flex flex-wrap items-end gap-2">
+                <label className="block"><span className="mb-1 block text-xs font-medium text-brand-900">Download format</span><select value={settings.exportFormat ?? "xlsx"} onChange={(event) => updateSettings({ exportFormat: event.target.value as NewsletterExportFormat })} disabled={exporting} className="rounded-lg border border-brand-200 bg-white px-3 py-2 text-sm text-slate-700"><option value="xlsx">Excel (.xlsx)</option><option value="pdf">PDF (.pdf)</option><option value="docx">Word (.docx)</option></select></label>
+                <Button variant="secondary" onClick={() => void generate()} disabled={loading || exporting}>{loading ? "Regenerating…" : "Regenerate"}</Button>
+                <Button onClick={() => void approveAndExport()} disabled={loading || exporting || (!high.length && !low.length)}>{exporting ? "Preparing file…" : `Approve & download ${settings.exportFormat === "pdf" ? "PDF" : settings.exportFormat === "docx" ? "Word" : "Excel"}`}</Button>
+              </div>
             </div>
           </>
         ) : null}
 
         <Card>
           <CardHeader title={`Newsletter history · ${history.length}`} description="History is saved only in this browser. Deleting history does not reset the no-repeat product list." action={history.length ? <Button variant="danger" onClick={clearHistory}>Clear history</Button> : undefined} />
-          {history.length ? <div className="divide-y divide-slate-100">{history.map((entry) => <div key={entry.id} className="flex flex-wrap items-center justify-between gap-3 px-5 py-3"><div><div className="text-sm font-medium text-slate-800">{entry.newsletterDate} · {entry.theme || "Unthemed campaign"}</div><div className="mt-0.5 text-xs text-slate-500">{entry.high.length} high · {entry.low.length} low · ${entry.thresholdUsd} threshold · {new Date(entry.createdAt).toLocaleString()}</div><div className="mt-0.5 text-[11px] text-slate-400">{entry.exportName}</div></div><div className="flex gap-2"><Button variant="secondary" onClick={() => downloadWorkbook(entry.high, entry.low, entry.exportName)}>Download again</Button><Button variant="danger" onClick={() => deleteHistoryEntry(entry.id)}>Delete</Button></div></div>)}</div> : <p className="px-5 py-5 text-sm text-slate-500">No saved newsletters in history. New generations are still tracked separately to prevent repeats.</p>}
+          {history.length ? <div className="divide-y divide-slate-100">{history.map((entry) => <div key={entry.id} className="flex flex-wrap items-center justify-between gap-3 px-5 py-3"><div><div className="text-sm font-medium text-slate-800">{entry.newsletterDate} · {entry.theme || "Unthemed campaign"}</div><div className="mt-0.5 text-xs text-slate-500">{entry.high.length} high · {entry.low.length} low · ${entry.thresholdUsd} threshold · {new Date(entry.createdAt).toLocaleString()}</div><div className="mt-0.5 text-[11px] text-slate-400">{entry.exportName}</div></div><div className="flex gap-2"><Button variant="secondary" onClick={() => void downloadHistoryEntry(entry)}>Download again · {(entry.exportFormat ?? "xlsx").toUpperCase()}</Button><Button variant="danger" onClick={() => deleteHistoryEntry(entry.id)}>Delete</Button></div></div>)}</div> : <p className="px-5 py-5 text-sm text-slate-500">No saved newsletters in history. New generations are still tracked separately to prevent repeats.</p>}
         </Card>
       </div>
     </>
