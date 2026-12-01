@@ -26,6 +26,7 @@ import type {
 import { buildBannerSet } from "@/lib/banners/assemble";
 import type { BannerSpec } from "@/lib/banners/assemble";
 import { suggestHeroPrompt } from "@/lib/banners/hero-prompt";
+import { parseNewsletterPdf } from "@/lib/banners/newsletter-pdf";
 import { SAMPLE_PRODUCTS } from "@/lib/banners/sample";
 import {
   buildZip,
@@ -46,6 +47,12 @@ const EMPTY_CAMPAIGN_MAP: CampaignColumnMap = {
 };
 
 const MAX_HERO_IMAGE_BYTES = 8 * 1024 * 1024;
+
+interface BannerPriceSet {
+  id: string;
+  title: string;
+  products: Product[];
+}
 
 function readAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -81,6 +88,8 @@ export function BannerStudio() {
   const [resolveSummary, setResolveSummary] = useState<{ ok: number; failed: number } | null>(null);
 
   const [products, setProducts] = useState<Product[]>([]);
+  const [priceSets, setPriceSets] = useState<BannerPriceSet[] | null>(null);
+  const [pricePdfName, setPricePdfName] = useState<string | null>(null);
   const [parseError, setParseError] = useState<string | null>(null);
 
   const [themeId, setThemeId] = useState<string>(THEMES[0].id);
@@ -133,9 +142,38 @@ export function BannerStudio() {
       if (!file) return;
       setParseError(null);
 
+      if (file.name.toLowerCase().endsWith(".pdf")) {
+        setResolving(true);
+        try {
+          const parsed = await parseNewsletterPdf(file);
+          const sets: BannerPriceSet[] = [
+            { id: "high-usd", title: "1 · High Price · USD", products: parsed.highUsd },
+            { id: "high-pkr", title: "2 · High Price · PKR", products: parsed.highPkr },
+            { id: "low-usd", title: "3 · Low Price · USD", products: parsed.lowUsd },
+            { id: "low-pkr", title: "4 · Low Price · PKR", products: parsed.lowPkr },
+          ];
+          setPriceSets(sets);
+          setPricePdfName(file.name);
+          setSheet(null);
+          setHeaders([]);
+          setRows([]);
+          setMode("products");
+          setProducts([...parsed.highUsd, ...parsed.lowUsd]);
+          resetIssue();
+          setHeroImage("");
+          setHeroMode("collage");
+          flash(`Loaded ${sets.reduce((total, set) => total + set.products.length, 0)} products across four price sets`);
+        } catch (error) {
+          setParseError(error instanceof Error ? error.message : "Could not read product data from this PDF.");
+        } finally {
+          setResolving(false);
+        }
+        return;
+      }
+
       if (!isSupportedSpreadsheet(file.name)) {
         setParseError(
-          `"${file.name}" is not a spreadsheet. Upload .xlsx, .xls, .csv or .ods.`
+          `"${file.name}" is not a supported file. Upload a newsletter PDF or .xlsx, .xls, .csv or .ods spreadsheet.`
         );
         return;
       }
@@ -154,6 +192,8 @@ export function BannerStudio() {
         setMap(guessColumns(parsed.headers));
         setCampaignMap(guessCampaignColumns(parsed.headers));
         setProducts([]);
+        setPriceSets(null);
+        setPricePdfName(null);
         resetIssue();
         setHeroImage("");
       } catch (error) {
@@ -162,7 +202,7 @@ export function BannerStudio() {
         );
       }
     },
-    [resetIssue]
+    [flash, resetIssue]
   );
 
   const applyMapping = useCallback(async () => {
@@ -407,19 +447,30 @@ export function BannerStudio() {
     [sectionsText]
   );
 
-  const banners = useMemo<BannerSpec[]>(
-    () =>
-      buildBannerSet({
-        products,
+  const bannerGroups = useMemo(() => {
+    const groups: BannerPriceSet[] = priceSets ?? (products.length ? [{ id: "products", title: "Banner set", products }] : []);
+    return groups.map((group) => {
+      const groupHero = priceSets ? { ...hero, headline: group.title.replace(/^\d+\s*[·.-]\s*/, "") } : hero;
+      const generated = buildBannerSet({
+        products: group.products,
         themeId,
         heroMode,
-        hero,
+        hero: groupHero,
         heroImage,
         heroTextSide,
         sections: includeSection ? sections : [],
-      }),
-    [products, themeId, heroMode, hero, heroImage, heroTextSide, includeSection, sections]
-  );
+      });
+      return {
+        ...group,
+        banners: generated.map((item) => ({
+          ...item,
+          id: `${group.id}-${item.id}`,
+          fileBase: priceSets ? `${group.id}-${item.fileBase}` : item.fileBase,
+        })),
+      };
+    });
+  }, [priceSets, products, themeId, heroMode, hero, heroImage, heroTextSide, includeSection, sections]);
+  const banners = useMemo(() => bannerGroups.flatMap((group) => group.banners), [bannerGroups]);
 
   const exportSvg = useCallback((item: BannerSpec) => {
     downloadText(item.svg, `${item.fileBase}.svg`, "image/svg+xml;charset=utf-8");
@@ -475,6 +526,8 @@ export function BannerStudio() {
 
   const loadSample = () => {
     setProducts(SAMPLE_PRODUCTS);
+    setPriceSets(null);
+    setPricePdfName(null);
     setSheet(null);
     setRows([]);
     setHeaders([]);
@@ -519,8 +572,8 @@ export function BannerStudio() {
       {/* Step 1 — upload */}
       <Card>
         <CardHeader
-          title="1 · Upload your sheet"
-          description="Campaign plan (one row per issue) or a plain product list. .xlsx, .xls, .xlsm, .csv, .tsv, .ods — parsed in your browser."
+          title="1 · Upload your sheet or newsletter PDF"
+          description="Upload a campaign plan/product sheet, or a link-enabled Newsletter Automation PDF to build High USD, High PKR, Low USD, and Low PKR banner sets. Files are parsed in your browser."
         />
         <div className="px-5 py-4">
           <div
@@ -536,13 +589,13 @@ export function BannerStudio() {
               📄
             </div>
             <div className="mt-2 text-sm font-medium text-slate-800">
-              Drop your Excel file here, or click to browse
+              Drop an Excel/CSV sheet or Newsletter PDF here, or click to browse
             </div>
-            <div className="mt-1 text-xs text-slate-500">First sheet is read. Header row is required.</div>
+            <div className="mt-1 text-xs text-slate-500">PDF imports create four price sets; spreadsheet imports keep the existing workflow.</div>
             <input
               ref={fileRef}
               type="file"
-              accept=".xlsx,.xls,.xlsm,.csv,.tsv,.ods"
+              accept=".pdf,.xlsx,.xls,.xlsm,.csv,.tsv,.ods"
               className="hidden"
               onChange={(e) => void onFile(e.target.files?.[0])}
             />
@@ -583,6 +636,12 @@ export function BannerStudio() {
               >
                 Remove file
               </button>
+            </div>
+          ) : null}
+          {priceSets ? (
+            <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-slate-600">
+              <Badge tone="green">{pricePdfName ?? "Newsletter PDF"} · 4 price sets · {priceSets.reduce((total, set) => total + set.products.length, 0)} products</Badge>
+              <button type="button" className="font-medium text-brand-600 hover:text-brand-700" onClick={() => { setPriceSets(null); setPricePdfName(null); setProducts([]); setHeroImage(""); if (fileRef.current) fileRef.current.value = ""; }}>Remove PDF</button>
             </div>
           ) : null}
         </div>
@@ -716,7 +775,15 @@ export function BannerStudio() {
       ) : null}
 
       {/* Step 3 — products */}
-      {products.length > 0 ? (
+      {priceSets ? (
+        <Card>
+          <CardHeader title="3 · Four price-based banner sets" description={`Imported from ${pricePdfName ?? "the newsletter PDF"}. Product names, prices, image links, and store URLs are taken from the PDF.`} />
+          <div className="grid gap-3 p-5 sm:grid-cols-2 xl:grid-cols-4">
+            {priceSets.map((set) => <div key={set.id} className="rounded-lg border border-slate-200 bg-slate-50 p-3"><div className="text-sm font-semibold text-slate-800">{set.title}</div><div className="mt-1 text-xs text-slate-600">{set.products.length} products · one banner per product plus a hero banner</div></div>)}
+          </div>
+        </Card>
+      ) : null}
+      {products.length > 0 && !priceSets ? (
         <Card>
           <CardHeader
             title="3 · Products"
@@ -1009,10 +1076,7 @@ export function BannerStudio() {
                 </div>
               ) : (
                 <p className="mt-3 text-xs text-slate-500">
-                  Uses the {heroProducts.length} product(s) ticked “hero”.{" "}
-                  {heroProducts.length === 0
-                    ? "Tick at least one in step 3 — otherwise the hero has no imagery."
-                    : ""}
+                  {priceSets ? "Each price-set hero uses up to three product images from that set." : <>Uses the {heroProducts.length} product(s) ticked “hero”.{" "}{heroProducts.length === 0 ? "Tick at least one in step 3 — otherwise the hero has no imagery." : ""}</>}
                 </p>
               )}
             </div>
@@ -1021,10 +1085,12 @@ export function BannerStudio() {
               <label className="block">
                 <span className="mb-1 block text-xs font-medium text-slate-600">Hero headline</span>
                 <input
-                  value={hero.headline}
+                  value={priceSets ? "Set by price group" : hero.headline}
+                  disabled={Boolean(priceSets)}
                   onChange={(e) => setHero((h) => ({ ...h, headline: e.target.value }))}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm focus:border-brand-500 focus:outline-none"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm focus:border-brand-500 focus:outline-none disabled:bg-slate-50 disabled:text-slate-500"
                 />
+                {priceSets ? <p className="text-[11px] text-slate-500">Each PDF set automatically uses its High/Low and USD/PKR heading.</p> : null}
               </label>
               <label className="block">
                 <span className="mb-1 block text-xs font-medium text-slate-600">Sub-headline</span>
@@ -1063,8 +1129,7 @@ export function BannerStudio() {
                       placeholder={"One header per line\nFlowers to Save the Day!"}
                     />
                     <p className="mt-1 text-[11px] text-slate-500">
-                      {sections.length} header{sections.length === 1 ? "" : "s"} spread evenly over{" "}
-                      {bodyProducts.length} body banners.
+                      {priceSets ? `${sections.length} section header${sections.length === 1 ? "" : "s"} will be added within each price set.` : <>{sections.length} header{sections.length === 1 ? "" : "s"} spread evenly over {bodyProducts.length} body banners.</>}
                     </p>
                   </>
                 ) : (
@@ -1084,13 +1149,18 @@ export function BannerStudio() {
           <div className="mb-3 flex items-baseline justify-between">
             <h2 className="text-sm font-semibold tracking-tight text-slate-900">5 · Output</h2>
             <span className="text-xs text-slate-500">
-              {banners.length} banner{banners.length === 1 ? "" : "s"} · click SVG
-              for Figma / Canva, PNG for exact-size pixels
+              {priceSets ? `${bannerGroups.length} price sets · ${banners.length} banners` : `${banners.length} banner${banners.length === 1 ? "" : "s"}`} · click SVG for Figma / Canva, PNG for exact-size pixels
             </span>
           </div>
 
-          <div className="space-y-5">
-            {banners.map((item) => (
+          <div className="space-y-8">
+            {bannerGroups.map((group) => (
+              <section key={group.id} className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm font-semibold text-slate-800">{group.title}</h3>
+                  <Badge tone="blue">{group.products.length} products · {group.banners.length} banners</Badge>
+                </div>
+                {group.banners.map((item) => (
               <Card key={item.id} className="overflow-hidden">
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-2.5">
                   <div className="flex items-center gap-2">
@@ -1115,6 +1185,8 @@ export function BannerStudio() {
                   />
                 </div>
               </Card>
+                ))}
+              </section>
             ))}
           </div>
         </div>

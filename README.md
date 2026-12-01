@@ -46,6 +46,8 @@ Supported file types: `.xlsx`, `.xls`, `.xlsm`, `.csv`, `.tsv`, `.ods`. Files ar
 
 Choose a preset theme and adjust the hero copy/text side and section settings before exporting. Export individual SVG/PNG files or a ZIP of all banners. SVG is useful for importing into design tools because text and image elements remain editable. PNG export rasterizes at the exact banner dimensions.
 
+Banner Studio also accepts a link-enabled Newsletter Automation PDF. It reads its product names, image/product links, USD/PKR prices, and High/Low sections, then builds four separate banner sets: High USD, High PKR, Low USD, and Low PKR. Set-specific hero titles and filenames keep the four exports distinct; use the ZIP export to download all sets together. Scanned PDFs without selectable text and embedded product links are not supported.
+
 Hero images can be uploaded. In-app image generation is optional and uses Google Gemini when `GEMINI_API_KEY` is configured in Vercel; without the key, the copy-prompt and upload workflow remains available. `GEMINI_IMAGE_MODEL` overrides the default model (`gemini-2.5-flash-image`). Never put API keys in source code or chat.
 
 ## Newsletter Automation
