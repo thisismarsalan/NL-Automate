@@ -47,6 +47,15 @@ const EMPTY_CAMPAIGN_MAP: CampaignColumnMap = {
 };
 
 const MAX_HERO_IMAGE_BYTES = 8 * 1024 * 1024;
+const MAX_HERO_REFERENCE_IMAGES = 4;
+const MAX_HERO_REFERENCE_BYTES = 600 * 1024;
+
+interface HeroReferenceImage {
+  id: string;
+  name: string;
+  mimeType: string;
+  dataUrl: string;
+}
 
 interface BannerPriceSet {
   id: string;
@@ -54,13 +63,37 @@ interface BannerPriceSet {
   products: Product[];
 }
 
-function readAsDataUrl(file: File): Promise<string> {
+function readAsDataUrl(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result));
     reader.onerror = () => reject(reader.error ?? new Error("Could not read file"));
-    reader.readAsDataURL(file);
+    reader.readAsDataURL(blob);
   });
+}
+
+async function prepareHeroReference(file: File): Promise<HeroReferenceImage> {
+  if (!file.type.startsWith("image/")) throw new Error(`${file.name} is not an image.`);
+  if (file.size > MAX_HERO_IMAGE_BYTES) throw new Error(`${file.name} is larger than 8 MB.`);
+  const bitmap = await createImageBitmap(file);
+  let scale = Math.min(1, 1024 / Math.max(bitmap.width, bitmap.height));
+  let blob: Blob | null = null;
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    const context = canvas.getContext("2d");
+    if (!context) break;
+    context.fillStyle = "#ffffff";
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.78));
+    if (blob && blob.size <= MAX_HERO_REFERENCE_BYTES) break;
+    scale *= 0.75;
+  }
+  bitmap.close();
+  if (!blob || blob.size > MAX_HERO_REFERENCE_BYTES) throw new Error(`${file.name} could not be compressed under 600 KB.`);
+  return { id: crypto.randomUUID(), name: file.name || "Reference image", mimeType: "image/jpeg", dataUrl: await readAsDataUrl(blob) };
 }
 
 function shortLink(url: string): string {
@@ -75,6 +108,7 @@ function shortLink(url: string): string {
 export function BannerStudio() {
   const fileRef = useRef<HTMLInputElement>(null);
   const heroFileRef = useRef<HTMLInputElement>(null);
+  const heroReferencesFileRef = useRef<HTMLInputElement>(null);
 
   const [sheet, setSheet] = useState<ParsedSheet | null>(null);
   const [headers, setHeaders] = useState<string[]>([]);
@@ -96,6 +130,7 @@ export function BannerStudio() {
   const [heroMode, setHeroMode] = useState<HeroMode>("collage");
   const [hero, setHero] = useState({ ...DEFAULT_HERO });
   const [heroImage, setHeroImage] = useState("");
+  const [heroReferences, setHeroReferences] = useState<HeroReferenceImage[]>([]);
   const [heroTextSide, setHeroTextSide] = useState<HeroTextSide>("right");
   const [heroPrompt, setHeroPrompt] = useState("");
   const [aiConfigured, setAiConfigured] = useState<boolean | null>(null);
@@ -161,6 +196,7 @@ export function BannerStudio() {
           setProducts([...parsed.highUsd, ...parsed.lowUsd]);
           resetIssue();
           setHeroImage("");
+          setHeroReferences([]);
           setHeroMode("collage");
           flash(`Loaded ${sets.reduce((total, set) => total + set.products.length, 0)} products across four price sets`);
         } catch (error) {
@@ -196,6 +232,7 @@ export function BannerStudio() {
         setPricePdfName(null);
         resetIssue();
         setHeroImage("");
+        setHeroReferences([]);
       } catch (error) {
         setParseError(
           error instanceof Error ? error.message : "Could not read that file."
@@ -402,6 +439,56 @@ export function BannerStudio() {
     [flash]
   );
 
+  const addHeroReferences = useCallback(async (files: File[]) => {
+    const capacity = MAX_HERO_REFERENCE_IMAGES - heroReferences.length;
+    if (capacity <= 0) {
+      flash(`Use up to ${MAX_HERO_REFERENCE_IMAGES} reference images at a time.`);
+      return;
+    }
+    const accepted = files.slice(0, capacity);
+    const prepared: HeroReferenceImage[] = [];
+    for (const file of accepted) {
+      try {
+        prepared.push(await prepareHeroReference(file));
+      } catch (error) {
+        flash(error instanceof Error ? error.message : `Could not read ${file.name}.`);
+      }
+    }
+    if (prepared.length) {
+      setHeroReferences((current) => [...current, ...prepared].slice(0, MAX_HERO_REFERENCE_IMAGES));
+      setHeroMode("photo");
+      flash(`${prepared.length} reference image${prepared.length === 1 ? "" : "s"} added to the prompt`);
+    }
+    if (files.length > capacity) flash(`Only ${MAX_HERO_REFERENCE_IMAGES} reference images can be attached at a time.`);
+  }, [flash, heroReferences.length]);
+
+  const pasteHeroReferences = useCallback(async () => {
+    if (!navigator.clipboard?.read) {
+      flash("Clipboard image access is unavailable here. Use Ctrl+V/⌘+V in the prompt or upload image files.");
+      return;
+    }
+    try {
+      const clipboardItems = await navigator.clipboard.read();
+      const files: File[] = [];
+      for (const item of clipboardItems) {
+        for (const imageType of item.types.filter((type) => type.startsWith("image/"))) {
+          const blob = await item.getType(imageType);
+          const extension = imageType.split("/")[1]?.replace("jpeg", "jpg") || "png";
+          files.push(new File([blob], `reference-${files.length + 1}.${extension}`, { type: imageType }));
+          if (files.length >= MAX_HERO_REFERENCE_IMAGES) break;
+        }
+        if (files.length >= MAX_HERO_REFERENCE_IMAGES) break;
+      }
+      if (!files.length) {
+        flash("No image found in the clipboard. Copy one or more images first.");
+        return;
+      }
+      await addHeroReferences(files);
+    } catch {
+      flash("Could not read the clipboard. Allow clipboard access, or paste images directly into the prompt.");
+    }
+  }, [addHeroReferences, flash]);
+
   const pasteHeroImage = useCallback(async () => {
     if (!navigator.clipboard?.read) {
       flash("Clipboard image access is unavailable here. Copy an image, then press Ctrl+V while Banner Studio is open.");
@@ -426,17 +513,16 @@ export function BannerStudio() {
   useEffect(() => {
     if (heroMode !== "photo") return;
     const handlePaste = (event: ClipboardEvent) => {
-      const target = event.target;
-      if (target instanceof HTMLElement && (target.isContentEditable || target.closest("input, textarea, [contenteditable='true']"))) return;
-      const imageItem = Array.from(event.clipboardData?.items ?? []).find((item) => item.type.startsWith("image/"));
-      const imageFile = imageItem?.getAsFile();
-      if (!imageFile) return;
+      const imageFiles = Array.from(event.clipboardData?.items ?? [])
+        .filter((item) => item.type.startsWith("image/"))
+        .map((item) => item.getAsFile()).filter((file): file is File => Boolean(file));
+      if (!imageFiles.length) return;
       event.preventDefault();
-      void onHeroFile(imageFile);
+      void addHeroReferences(imageFiles);
     };
     window.addEventListener("paste", handlePaste);
     return () => window.removeEventListener("paste", handlePaste);
-  }, [heroMode, onHeroFile]);
+  }, [addHeroReferences, heroMode]);
 
   const generateHero = useCallback(async () => {
     setAiBusy(true);
@@ -444,12 +530,15 @@ export function BannerStudio() {
       const response = await fetch("/api/hero-image", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ prompt: heroPrompt }),
+        body: JSON.stringify({
+          prompt: heroPrompt,
+          images: heroReferences.map((image) => ({ mimeType: image.mimeType, data: image.dataUrl.split(",")[1] ?? "" })),
+        }),
       });
       const data = (await response.json()) as { image?: string; message?: string; error?: string };
       if (!response.ok || !data.image) {
         if (data.error === "not-configured") setAiConfigured(false);
-        flash(data.message ?? "AI generation failed.");
+        flash(data.message ?? (data.error && data.error !== "not-configured" ? data.error : "AI generation failed."));
         return;
       }
       setHeroImage(data.image);
@@ -460,7 +549,7 @@ export function BannerStudio() {
     } finally {
       setAiBusy(false);
     }
-  }, [flash, heroPrompt]);
+  }, [flash, heroPrompt, heroReferences]);
 
   const copyPrompt = useCallback(async () => {
     try {
@@ -569,6 +658,7 @@ export function BannerStudio() {
     setHeaders([]);
     setParseError(null);
     setHeroImage("");
+    setHeroReferences([]);
     setHeroMode("collage");
     setResolveSummary(null);
     resetIssue();
@@ -677,7 +767,7 @@ export function BannerStudio() {
           {priceSets ? (
             <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-slate-600">
               <Badge tone="green">{pricePdfName ?? "Newsletter PDF"} · 4 price sets · {priceSets.reduce((total, set) => total + set.products.length, 0)} products</Badge>
-              <button type="button" className="font-medium text-brand-600 hover:text-brand-700" onClick={() => { setPriceSets(null); setPricePdfName(null); setProducts([]); setHeroImage(""); if (fileRef.current) fileRef.current.value = ""; }}>Remove PDF</button>
+              <button type="button" className="font-medium text-brand-600 hover:text-brand-700" onClick={() => { setPriceSets(null); setPricePdfName(null); setProducts([]); setHeroImage(""); setHeroReferences([]); if (fileRef.current) fileRef.current.value = ""; }}>Remove PDF</button>
             </div>
           ) : null}
         </div>
@@ -1050,41 +1140,62 @@ export function BannerStudio() {
                       />
                     </div>
                   </div>
-                  <p className="text-[11px] text-slate-500">You can also paste an image from the clipboard with Ctrl+V (⌘+V on Mac), outside a text field.</p>
+                  <p className="text-[11px] text-slate-500">Upload/Paste image sets the hero directly. Add multiple references in the Gemini composer below to guide a new generation.</p>
 
-                  <div className="rounded-lg border border-slate-200 p-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-medium text-slate-600">Generate with AI</span>
+                  <div className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm">
+                    <div className="mb-3 flex items-center justify-between gap-2 px-1">
+                      <div>
+                        <div className="text-sm font-semibold text-slate-800">Create with Gemini</div>
+                        <div className="text-[11px] text-slate-500">Attach up to {MAX_HERO_REFERENCE_IMAGES} reference images with your prompt.</div>
+                      </div>
                       <Badge tone={aiConfigured ? "green" : aiConfigured === false ? "amber" : "blue"}>
                         {aiConfigured ? "API key detected" : aiConfigured === false ? "No API key" : "Checking…"}
                       </Badge>
                     </div>
+                    {heroReferences.length ? (
+                      <div className="mb-3 flex flex-wrap gap-2">
+                        {heroReferences.map((reference) => (
+                          <div key={reference.id} className="relative h-20 w-20 overflow-hidden rounded-xl border border-slate-200 bg-slate-100">
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img src={reference.dataUrl} alt={reference.name} title={reference.name} className="h-full w-full object-cover" />
+                            <button type="button" onClick={() => setHeroReferences((items) => items.filter((item) => item.id !== reference.id))} aria-label={`Remove ${reference.name}`} className="absolute right-1 top-1 rounded-full bg-slate-950/75 px-1.5 text-xs font-semibold text-white hover:bg-slate-950">×</button>
+                          </div>
+                        ))}
+                      </div>
+                    ) : null}
                     <textarea
                       value={heroPrompt}
                       onChange={(e) => setHeroPrompt(e.target.value)}
                       rows={4}
-                      className="mt-2 w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs leading-relaxed focus:border-brand-500 focus:outline-none"
-                      placeholder="Describe the hero image…"
+                      maxLength={1500}
+                      className="w-full resize-y border-0 bg-transparent px-2 py-2 text-sm leading-relaxed text-slate-800 outline-none placeholder:text-slate-400 focus:ring-0"
+                      placeholder="Message Gemini… Describe the hero image you want. Paste images here or attach references below."
+                      aria-label="Describe the hero image and paste reference images"
                     />
-                    <div className="mt-2 flex flex-wrap gap-2">
-                      <Button onClick={() => void generateHero()} disabled={aiConfigured !== true || aiBusy || !heroPrompt.trim()}>
-                        {aiBusy ? "Generating… (10–30s)" : "Generate hero"}
-                      </Button>
-                      <Button variant="secondary" onClick={() => void copyPrompt()} disabled={!heroPrompt.trim()}>
-                        Copy prompt
-                      </Button>
-                      <Button
-                        variant="secondary"
-                        onClick={() => setHeroPrompt(suggestHeroPrompt(hero.headline, theme, heroTextSide))}
-                      >
-                        Reset prompt
-                      </Button>
+                    <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3">
+                      <input
+                        ref={heroReferencesFileRef}
+                        type="file"
+                        accept="image/*"
+                        multiple
+                        className="hidden"
+                        onChange={(event) => { void addHeroReferences(Array.from(event.target.files ?? [])); event.currentTarget.value = ""; }}
+                      />
+                      <Button variant="secondary" onClick={() => heroReferencesFileRef.current?.click()} disabled={heroReferences.length >= MAX_HERO_REFERENCE_IMAGES}>＋ Add images</Button>
+                      <Button variant="secondary" onClick={() => void pasteHeroReferences()} disabled={heroReferences.length >= MAX_HERO_REFERENCE_IMAGES}>Paste references</Button>
+                      <Button variant="ghost" onClick={() => void copyPrompt()} disabled={!heroPrompt.trim()}>Copy prompt</Button>
+                      <Button variant="ghost" onClick={() => setHeroPrompt(suggestHeroPrompt(hero.headline, theme, heroTextSide))}>Reset</Button>
+                      <div className="ml-auto">
+                        <Button onClick={() => void generateHero()} disabled={aiConfigured !== true || aiBusy || !heroPrompt.trim()}>
+                          {aiBusy ? "Generating…" : "Generate image"}
+                        </Button>
+                      </div>
                     </div>
+                    <p className="mt-2 px-1 text-[10px] text-slate-400">Reference images are resized before sending. JPEG, PNG, and WebP are supported; maximum 4 images.</p>
                     {aiConfigured === false ? (
                       <p className="mt-2 text-[11px] leading-relaxed text-slate-500">
                         Set <code className="rounded bg-slate-100 px-1">GEMINI_API_KEY</code> in Vercel →
-                        Project → Settings → Environment Variables to enable. Until then: copy the prompt
-                        into Midjourney / DALL·E / Canva, then upload the result above.
+                        Project → Settings → Environment Variables to enable. You can still upload or paste a finished hero image above.
                       </p>
                     ) : null}
                   </div>
