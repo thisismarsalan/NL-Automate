@@ -452,12 +452,10 @@ export function NewsletterAutomation() {
                 </div>)}
               </div>
             </Card> : null}
-            <NewsletterList title="3 · Newsletter 1 — International · High price" subtitle={`International price ≥ ${money(Number(settings.thresholdUsd) || 40, "USD")} · local counterpart kept in matching sequence`} pairs={high} segment="high" onUpdate={setHigh} replacementOptions={replacementOptions} onReplace={replacePair} />
-            <NewsletterList title="4 · Newsletter 2 — Local · High price" subtitle="Actual local-store PKR prices · synchronized with International High Price" pairs={high} segment="high" onUpdate={setHigh} replacementOptions={replacementOptions} onReplace={replacePair} localView />
-            <NewsletterList title={`5 · Newsletter 3 — International · Low price`} subtitle={`International price < ${money(Number(settings.thresholdUsd) || 40, "USD")} · local counterpart kept in matching sequence`} pairs={low} segment="low" onUpdate={setLow} replacementOptions={replacementOptions} onReplace={replacePair} />
-            <NewsletterList title="6 · Newsletter 4 — Local · Low price" subtitle="Actual local-store PKR prices · synchronized with International Low Price" pairs={low} segment="low" onUpdate={setLow} replacementOptions={replacementOptions} onReplace={replacePair} localView />
+            <NewsletterList title="3 · International · High price" subtitle={`International price ≥ ${money(Number(settings.thresholdUsd) || 40, "USD")} · local counterpart is synced in the Excel export`} pairs={high} segment="high" onUpdate={setHigh} replacementOptions={replacementOptions} onReplace={replacePair} />
+            <NewsletterList title="4 · International · Low price" subtitle={`International price < ${money(Number(settings.thresholdUsd) || 40, "USD")} · local counterpart is synced in the Excel export`} pairs={low} segment="low" onUpdate={setLow} replacementOptions={replacementOptions} onReplace={replacePair} />
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-brand-200 bg-brand-50 p-4">
-              <div><div className="text-sm font-semibold text-brand-950">Review all four synchronized lists</div><div className="mt-1 text-xs text-brand-800">Replacements and ordering apply to both storefronts in that segment.</div>{approved ? <Badge tone="green">Approved & exported</Badge> : null}</div>
+              <div><div className="text-sm font-semibold text-brand-950">Review the two international price lists</div><div className="mt-1 text-xs text-brand-800">Local product matches stay synchronized and are included in the Excel export.</div>{approved ? <Badge tone="green">Approved & exported</Badge> : null}</div>
               <div className="flex gap-2"><Button variant="secondary" onClick={() => void generate()} disabled={loading}>{loading ? "Regenerating…" : "Regenerate"}</Button><Button onClick={approveAndExport} disabled={loading || (!high.length && !low.length)}>Approve & download Excel</Button></div>
             </div>
           </>
@@ -472,28 +470,7 @@ export function NewsletterAutomation() {
   );
 }
 
-function LocalProductPreview({ pair, index }: { pair: ProductPair; index: number }) {
-  return (
-    <div className="grid gap-3 border-b border-slate-100 bg-slate-50/70 p-4 sm:grid-cols-[44px_56px_1fr_1fr_auto] sm:items-center">
-      <Badge tone="blue">#{index + 1}</Badge>
-      {pair.local.imageUrl ? (
-        // eslint-disable-next-line @next/next/no-img-element
-        <img src={pair.local.imageUrl} alt="" className="h-12 w-12 rounded-lg border border-slate-200 object-cover" />
-      ) : <div className="h-12 w-12 rounded-lg bg-slate-200" />}
-      <div className="min-w-0">
-        <div className="truncate text-sm font-semibold text-slate-900">{pair.international.title}</div>
-        <div className="truncate text-xs text-slate-500">Actual local title: {pair.local.title}</div>
-      </div>
-      <div>
-        <div className="text-sm font-medium text-slate-800">{money(pair.local.price, "PKR")}</div>
-        <div className="text-xs text-slate-500">{pair.local.productType || "Uncategorized"} · {pair.local.stockStatus}{pair.local.discountPercent ? ` · ${pair.local.discountPercent}% off` : ""}</div>
-      </div>
-      <a href={pair.local.url} target="_blank" rel="noreferrer" className="text-xs font-medium text-brand-700 underline">Open local product</a>
-    </div>
-  );
-}
-
-function NewsletterList({ title, subtitle, pairs, segment, onUpdate, replacementOptions, onReplace, localView = false }: {
+function NewsletterList({ title, subtitle, pairs, segment, onUpdate, replacementOptions, onReplace }: {
   title: string;
   subtitle: string;
   pairs: ProductPair[];
@@ -501,7 +478,6 @@ function NewsletterList({ title, subtitle, pairs, segment, onUpdate, replacement
   onUpdate: (updater: (items: ProductPair[]) => ProductPair[]) => void;
   replacementOptions: (segment: "high" | "low", currentId: string) => ProductPair[];
   onReplace: (segment: "high" | "low", index: number) => void;
-  localView?: boolean;
 }) {
   return (
     <Card>
@@ -509,20 +485,17 @@ function NewsletterList({ title, subtitle, pairs, segment, onUpdate, replacement
       {pairs.length ? (
         <div className="divide-y divide-slate-100">
           {pairs.map((pair, index) => (
-            <div key={pair.id}>
-              {localView ? <LocalProductPreview pair={pair} index={index} /> : (
-                <ProductCard
-                  pair={pair}
-                  side={segment}
-                  first={index === 0}
-                  last={index === pairs.length - 1}
-                  replacementCount={replacementOptions(segment, pair.id).length}
-                  onRemove={() => onUpdate((items) => items.filter((_, itemIndex) => itemIndex !== index))}
-                  onReplace={() => onReplace(segment, index)}
-                  onMove={(step) => onUpdate((items) => moveItem(items, index, step))}
-                />
-              )}
-            </div>
+            <ProductCard
+              key={pair.id}
+              pair={pair}
+              side={segment}
+              first={index === 0}
+              last={index === pairs.length - 1}
+              replacementCount={replacementOptions(segment, pair.id).length}
+              onRemove={() => onUpdate((items) => items.filter((_, itemIndex) => itemIndex !== index))}
+              onReplace={() => onReplace(segment, index)}
+              onMove={(step) => onUpdate((items) => moveItem(items, index, step))}
+            />
           ))}
         </div>
       ) : <p className="px-5 py-5 text-sm text-slate-500">No products in this segment yet. Regenerate with broader filters or approve a reviewed match.</p>}
