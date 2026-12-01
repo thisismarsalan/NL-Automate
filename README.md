@@ -1,6 +1,6 @@
 # NL-Automate Design Studio
 
-A focused creative workspace for making campaign banners and email designs. Build from a spreadsheet, product list, template, or editable block layout; preview your work and export files for your existing workflow. This app is for **design and export**—it does not send newsletters or manage campaigns, audiences, or subscribers.
+A focused creative workspace for campaign banners, email designs, and live product selection. Build from a spreadsheet, product list, template, or editable block layout; preview your work and export files for your existing workflow. This app is for **design and selection**—it does not send newsletters or manage subscribers.
 
 Live: **https://tcs-nl-automate.vercel.app**
 
@@ -9,6 +9,7 @@ Live: **https://tcs-nl-automate.vercel.app**
 - **Banner Studio** (`/banners`) — turn a campaign-planning spreadsheet or product list into a set of hero, product, and optional section-header banners. Review product details, choose a theme, preview, and export SVG or PNG files.
 - **Email editor** (`/editor`) — compose an email layout from editable blocks, adjust styling, preview, and export email-safe HTML.
 - **Templates** (`/templates`) — browse starter layouts and open one in the editor.
+- **Newsletter Automation** (`/newsletter-automation`) — read current public Shopify catalogs for `int.sentimentsexpress.com` and `sentimentsexpress.com`, pair products, preview synchronized USD/PKR price segments, and export four worksheets in one Excel workbook.
 
 The home page (`/`) is a simple launchpad for these design tools.
 
@@ -31,7 +32,7 @@ The first sheet is read. Put headers in the first row; use one row per campaign 
 
 The tool detects campaign mode when it finds a heading and a high-links column. Exact headers above are easiest for automatic matching; if needed, select the correct columns in the UI. Put direct product-page URLs in link cells, preferably one URL per line. The URL must contain `/products/<handle>`; collection and homepage links are ignored. Shopify product details (title, price, and image) are resolved from the store. Invalid or unavailable product links are reported so they can be corrected.
 
-**Product list** — one product per row. Use headers such as `Name`, `Price`, `Image URL`, and `Product URL`. The tool detects common variations and lets you correct the column mapping in the UI. The product list can contain hosted image URLs; product links are optional.
+**Product list** — one product per row. Use headers such as `Name`, `Price`, `Image URL`, and `Product URL`. The tool detects common variations and lets you correct the column mapping in the UI. Product URLs are enough on their own: choose the URL column and click **Load products** to fetch missing title, price, and image details from the store. If a cell has friendly display text with an embedded Excel hyperlink, the parser uses the hyperlink destination. Existing name, price, or image cells are kept as manual overrides.
 
 Supported file types: `.xlsx`, `.xls`, `.xlsm`, `.csv`, `.tsv`, `.ods`. Files are parsed in the browser; the spreadsheet itself is not uploaded.
 
@@ -47,6 +48,16 @@ Choose a preset theme and adjust the hero copy/text side and section settings be
 
 Hero images can be uploaded. In-app image generation is optional and uses Google Gemini when `GEMINI_API_KEY` is configured in Vercel; without the key, the copy-prompt and upload workflow remains available. `GEMINI_IMAGE_MODEL` overrides the default model (`gemini-2.5-flash-image`). Never put API keys in source code or chat.
 
+## Newsletter Automation
+
+The module reads the actual Shopify public product feeds (`/products.json`, up to 3,000 products per storefront per run) on the server. It requires the two configured Sentiments Express stores to expose those public feeds. It does not invent fallback products: an unavailable feed, a dead catalog, or an empty catalog returns an error.
+
+Selection uses the international storefront as the source of truth. It filters by availability, campaign keywords, requested/excluded category terms, discount status, and the editable USD threshold; it takes the local product's actual listed PKR price rather than converting USD. Pairing priority is SKU → handle → exact normalized title → Shopify title/type/tag/option similarity. Fuzzy similarity matches are held for manual review and are not automatically recommended. If a pair does not have an available listing at both stores, it is not exported. Categories are balanced when selecting each price segment.
+
+The preview shows four synchronized lists. Remove, replace, or reorder a product on the international list and the corresponding local list changes with it. Approving creates one `.xlsx` file with clickable product and image URLs. History and saved settings are kept in this browser's local storage; the workbook can be re-created from saved selection data in this same browser.
+
+**Weekly schedule limitation:** a saved weekday/time can run fresh discovery only while this page is open (or when reopened after the scheduled time that day). Unattended execution while the browser is closed needs an external scheduler and persistent server-side storage, which are not configured in this project. No schedule is falsely represented as a Vercel cron job.
+
 ## Email design
 
 The editor provides reusable content blocks (header, heading, text, image, button, columns, divider, spacer, and footer), a live preview, and a curated template gallery. Export produces email-client-friendly HTML; the app does not send the email or manage recipient lists.
@@ -58,8 +69,9 @@ The editor provides reusable content blocks (header, heading, text, image, butto
 - `GET /api/hero-image` — reports whether Gemini generation is configured.
 - `POST /api/hero-image` — generates a hero image with Gemini when configured.
 - `POST /api/render` — render email-design blocks to email-safe HTML.
+- `POST /api/newsletter-automation/discover` — fetch both live Shopify catalogs, match eligible products, and return price-segmented recommendations.
 
-These routes support the design workspaces; there are no campaign-sending or subscriber-management endpoints.
+These routes support design and product selection; there are no newsletter-sending or subscriber-management endpoints.
 
 ## Local development
 
@@ -85,19 +97,23 @@ src/
   app/
     page.tsx                         Design Studio home
     banners/page.tsx                 Banner Studio
+    newsletter-automation/page.tsx   Product discovery and selection
     editor/page.tsx                  Email design editor
     templates/page.tsx               Template gallery
+    api/newsletter-automation/discover/route.ts  Live Shopify catalog discovery
     api/banners/route.ts             Banner composition endpoint
     api/products/resolve/route.ts    Shopify product resolver
     api/hero-image/route.ts          Optional Gemini hero generation
     api/render/route.ts              Email HTML renderer
   components/
-    Sidebar.tsx                      Design-only navigation
+    Sidebar.tsx                      Design and automation navigation
     banners/BannerStudio.tsx         Spreadsheet-to-banner workflow
+    newsletter-automation/           Product discovery, matching, preview, export
     editor/NewsletterEditor.tsx      Editable email design canvas
   lib/
     templates.ts                     Starter design templates
     blocks.ts                        Email design block definitions
     render-html.ts                   Email-safe HTML renderer
+    newsletter-automation.ts         Shopify feed discovery, matching and segmentation
     banners/                         Themes, parsing, composition, SVG and export
 ```

@@ -165,16 +165,100 @@ export function BannerStudio() {
     [resetIssue]
   );
 
-  const applyMapping = useCallback(() => {
+  const applyMapping = useCallback(async () => {
     const next = toProducts(rows, map);
     if (next.length === 0) {
-      setParseError("No usable rows — check the name and image columns.");
+      setParseError("No usable rows — check the product-link, name, or image columns.");
       return;
     }
+
     setParseError(null);
-    setProducts(next);
     setResolveSummary(null);
-    flash(`Loaded ${next.length} products from “${sheet?.sheetName ?? "sheet"}”`);
+    const links = Array.from(new Set(next.map((product) => product.link).filter(Boolean)));
+
+    if (links.length === 0) {
+      setProducts(next);
+      flash(`Loaded ${next.length} products from “${sheet?.sheetName ?? "sheet"}”`);
+      return;
+    }
+
+    setResolving(true);
+    try {
+      const resolvedByUrl = new Map<
+        string,
+        { ok: boolean; product?: Product; error?: string }
+      >();
+
+      // The resolver accepts up to 40 product links per request.
+      for (let start = 0; start < links.length; start += 40) {
+        const batch = links.slice(start, start + 40);
+        const response = await fetch("/api/products/resolve", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ urls: batch }),
+        });
+        const data = (await response.json()) as {
+          resolved?: Array<{ url: string; ok: boolean; product?: Product; error?: string }>;
+          error?: string;
+        };
+        if (!response.ok || !data.resolved) {
+          throw new Error(data.error ?? `Resolver answered ${response.status}`);
+        }
+        for (const result of data.resolved) resolvedByUrl.set(result.url, result);
+      }
+
+      const okLinks = new Set<string>();
+      const failedLinks = new Set<string>();
+      const hydrated = next.map((product) => {
+        const resolved = resolvedByUrl.get(product.link);
+        if (resolved?.ok && resolved.product) {
+          okLinks.add(product.link);
+          return {
+            ...resolved.product,
+            id: product.id,
+            name:
+              product.name === "Untitled product" ||
+              product.name === product.link ||
+              /^https?:\/\//i.test(product.name)
+                ? resolved.product.name
+                : product.name,
+            price: product.price || resolved.product.price,
+            imageUrl: product.imageUrl || resolved.product.imageUrl,
+            link: resolved.product.link || product.link,
+            inBody: product.inBody,
+            inHero: product.inHero,
+            source: product.source,
+          };
+        }
+        if (resolved && !resolved.ok) {
+          failedLinks.add(product.link);
+          return {
+            ...product,
+            note: `${resolved.error ?? "Could not resolve product"} — ${shortLink(product.link)}`,
+          };
+        }
+        return product;
+      });
+
+      const ok = okLinks.size;
+      const failed = failedLinks.size;
+      setProducts(hydrated);
+      setResolveSummary({ ok, failed });
+      flash(
+        failed
+          ? `Loaded ${ok}/${links.length} product links — unresolved rows are marked below.`
+          : `Loaded ${hydrated.length} products with store details from “${sheet?.sheetName ?? "sheet"}”`
+      );
+    } catch (error) {
+      setProducts(next);
+      setParseError(
+        error instanceof Error
+          ? `Could not fetch product details: ${error.message}`
+          : "Could not fetch product details from the links."
+      );
+    } finally {
+      setResolving(false);
+    }
   }, [rows, map, sheet, flash]);
 
   /** Resolves every High + Low link of one issue through the store, then lays the issue out. */
@@ -608,10 +692,23 @@ export function BannerStudio() {
                 <ColumnSelect label="Product name" value={map.name} headers={headers} onChange={(v) => setMap((m) => ({ ...m, name: v }))} />
                 <ColumnSelect label="Price" value={map.price} headers={headers} onChange={(v) => setMap((m) => ({ ...m, price: v }))} />
                 <ColumnSelect label="Image URL" value={map.image} headers={headers} onChange={(v) => setMap((m) => ({ ...m, image: v }))} hint="Direct .jpg/.png/.webp link works best" />
-                <ColumnSelect label="Product link (optional)" value={map.link} headers={headers} onChange={(v) => setMap((m) => ({ ...m, link: v }))} />
+                <ColumnSelect label="Product link" value={map.link} headers={headers} onChange={(v) => setMap((m) => ({ ...m, link: v }))} hint="Fetches missing name, price, and image from a Shopify product URL" />
               </div>
               <div className="mt-4 border-t border-slate-200 pt-3">
-                <Button onClick={applyMapping}>Load products</Button>
+                <Button onClick={() => void applyMapping()} disabled={resolving}>
+                  {resolving ? "Fetching product details…" : "Load products"}
+                </Button>
+                {resolving ? (
+                  <p className="mt-2 text-xs font-medium text-brand-700">
+                    Fetching product names, prices, and images from the links…
+                  </p>
+                ) : null}
+                {resolveSummary && !resolving ? (
+                  <p className="mt-2 text-xs text-slate-600">
+                    Fetched details for {resolveSummary.ok} of {resolveSummary.ok + resolveSummary.failed} product links.
+                    {resolveSummary.failed ? " Unresolved products are marked below in red." : ""}
+                  </p>
+                ) : null}
               </div>
             </div>
           )}
