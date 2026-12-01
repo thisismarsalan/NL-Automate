@@ -364,7 +364,13 @@ export async function discoverNewsletterProducts(options: DiscoveryOptions): Pro
   const includedCategories = options.categories.map(normalizedText).filter(Boolean);
   const excludedCategories = options.excludeCategories.map(normalizedText).filter(Boolean);
   const eligible = pairs.flatMap((pair) => {
-    if (excluded.has(pair.id) || !pair.international.available || !pair.local.available) return [];
+    if (
+      excluded.has(pair.id) ||
+      excluded.has(`international:${pair.international.handle}`) ||
+      excluded.has(`local:${pair.local.handle}`) ||
+      !pair.international.available ||
+      !pair.local.available
+    ) return [];
     // The international catalog is the source of truth for categories and selection.
     if (!categoryMatches(pair.international, includedCategories)) return [];
     if (excludedCategories.some((category) => normalizedText(`${pair.international.productType} ${pair.international.tags.join(" ")} ${pair.local.productType} ${pair.local.tags.join(" ")}`).includes(category))) return [];
