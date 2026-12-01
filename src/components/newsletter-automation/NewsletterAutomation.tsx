@@ -61,6 +61,11 @@ const DEFAULT_SETTINGS: AutomationSettings = {
   lastScheduledDate: "",
 };
 const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const CAMPAIGN_THEMES = [
+  "Birthday", "Eid", "Wedding", "Anniversary", "Valentine's Day", "Mother's Day",
+  "Father's Day", "Congratulations", "Get Well Soon", "New Baby", "Graduation",
+];
+const COMMON_CATEGORIES = ["Cakes", "Flowers", "Hampers"];
 
 type LocalValue<T> = T | ((previous: T) => T);
 
@@ -246,6 +251,7 @@ export function NewsletterAutomation() {
   const [status, setStatus] = useState("");
   const [hasGenerated, setHasGenerated] = useState(false);
   const [approved, setApproved] = useState(false);
+  const [categoryDraft, setCategoryDraft] = useState("");
   const busyRef = useRef(false);
 
   const updateSettings = useCallback((patch: Partial<AutomationSettings>) => {
@@ -378,7 +384,16 @@ export function NewsletterAutomation() {
     setStatus(`Approved and downloaded ${fileName}. Selection saved in this browser's history.`);
   }, [high, low, setHistory, settings]);
 
-  const activeCategories = useMemo(() => [...new Set(candidates.map((pair) => pair.international.productType).filter(Boolean))].sort(), [candidates]);
+  const activeCategories = useMemo(() => [...new Set([...COMMON_CATEGORIES, ...candidates.map((pair) => pair.international.productType).filter(Boolean)])].sort(), [candidates]);
+  const selectedCategories = useMemo(() => splitList(settings.categories), [settings.categories]);
+  const addCategory = useCallback((value: string) => {
+    const category = value.trim().replace(/[,;]+$/, "").trim();
+    if (!category || selectedCategories.some((item) => item.toLowerCase() === category.toLowerCase())) return;
+    updateSettings({ categories: [...selectedCategories, category].join(", ") });
+  }, [selectedCategories, updateSettings]);
+  const removeCategory = useCallback((value: string) => {
+    updateSettings({ categories: selectedCategories.filter((item) => item.toLowerCase() !== value.toLowerCase()).join(", ") });
+  }, [selectedCategories, updateSettings]);
   const reviewedPairs = useMemo(() => candidates.filter((pair) => pair.needsReview && !pair.approved && !allSelectedIds.has(pair.id)), [allSelectedIds, candidates]);
 
   return (
@@ -395,12 +410,38 @@ export function NewsletterAutomation() {
             <Input label="International website URL (USD)" type="url" value={settings.internationalUrl} onChange={(event) => updateSettings({ internationalUrl: event.target.value })} placeholder="https://int.example.com/" />
             <Input label="Local website URL (PKR)" type="url" value={settings.localUrl} onChange={(event) => updateSettings({ localUrl: event.target.value })} placeholder="https://example.com/" />
             <Input label="Newsletter date" type="date" value={settings.newsletterDate} onChange={(event) => updateSettings({ newsletterDate: event.target.value })} />
-            <Input label="Theme / campaign" value={settings.theme} onChange={(event) => updateSettings({ theme: event.target.value })} placeholder="e.g. Eid gifts, birthday, wedding" />
-            <label className="block">
-              <span className="mb-1.5 block text-xs font-medium text-slate-600">Include categories (optional, comma separated)</span>
-              <input list="newsletter-categories" value={settings.categories} onChange={(event) => updateSettings({ categories: event.target.value })} placeholder="Cakes, Flowers, Hampers" className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-100" />
-              <datalist id="newsletter-categories">{activeCategories.map((category) => <option value={category} key={category} />)}</datalist>
-            </label>
+            <div className="space-y-2">
+              <label className="block">
+                <span className="mb-1.5 block text-xs font-medium text-slate-600">Theme / campaign</span>
+                <input value={settings.theme} onChange={(event) => updateSettings({ theme: event.target.value })} placeholder="e.g. Eid gifts, birthday, wedding" className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-100" />
+              </label>
+              <label className="block">
+                <span className="sr-only">Choose a campaign keyword</span>
+                <select value={CAMPAIGN_THEMES.find((theme) => theme.toLowerCase() === settings.theme.trim().toLowerCase()) ?? ""} onChange={(event) => { if (event.target.value) updateSettings({ theme: event.target.value }); }} className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-600 focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-100">
+                  <option value="">Choose a campaign keyword…</option>
+                  {CAMPAIGN_THEMES.map((theme) => <option value={theme} key={theme}>{theme}</option>)}
+                </select>
+              </label>
+              <p className="text-xs text-slate-500">Campaign choose ya theme type karein; Generate Now par matching live products automatically select honge.</p>
+            </div>
+            <div className="space-y-2">
+              <label className="block">
+                <span className="mb-1.5 block text-xs font-medium text-slate-600">Include categories (optional · select multiple)</span>
+                <select value="" onChange={(event) => addCategory(event.target.value)} className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-600 focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-100">
+                  <option value="">Add a store category…</option>
+                  {activeCategories.filter((category) => !selectedCategories.some((selected) => selected.toLowerCase() === category.toLowerCase())).map((category) => <option value={category} key={category}>{category}</option>)}
+                </select>
+              </label>
+              <div className="flex gap-2">
+                <input value={categoryDraft} onChange={(event) => setCategoryDraft(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" || event.key === ",") { event.preventDefault(); addCategory(categoryDraft); setCategoryDraft(""); } }} placeholder="Or type a category" aria-label="Type a category to include" className="min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-100" />
+                <Button type="button" variant="secondary" onClick={() => { addCategory(categoryDraft); setCategoryDraft(""); }} disabled={!categoryDraft.trim()}>Add</Button>
+              </div>
+              {selectedCategories.length ? <div className="flex flex-wrap gap-2" aria-label="Selected categories">
+                {selectedCategories.map((category) => <span key={category} className="inline-flex items-center gap-1.5 rounded-full border border-brand-200 bg-brand-50 py-1 pl-3 pr-1 text-xs font-medium text-brand-800">
+                  {category}<button type="button" onClick={() => removeCategory(category)} aria-label={`Remove ${category}`} className="rounded-full px-1.5 py-0.5 text-brand-700 hover:bg-brand-100">×</button>
+                </span>)}
+              </div> : <p className="text-xs text-slate-500">Select store categories or add your own. Products matching any selected category will be included.</p>}
+            </div>
             <Input label="Exclude categories (optional)" value={settings.excludeCategories} onChange={(event) => updateSettings({ excludeCategories: event.target.value })} placeholder="e.g. Add-ons, Gift cards" />
             <Input label="High-price threshold (USD)" type="number" min="0" step="0.01" value={settings.thresholdUsd} onChange={(event) => updateSettings({ thresholdUsd: event.target.value })} />
             <Input label="Products per newsletter" type="number" min="1" max="100" value={settings.quantity} onChange={(event) => updateSettings({ quantity: event.target.value })} />
