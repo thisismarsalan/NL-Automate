@@ -14,8 +14,6 @@ interface AutomationSettings {
   thresholdUsd: string;
   quantity: string;
   excludeCategories: string;
-  avoidPrevious: boolean;
-  historyDays: "7" | "14" | "30";
   discountedOnly: boolean;
   newsletterDate: string;
   scheduleEnabled: boolean;
@@ -43,6 +41,7 @@ function localDate() {
 
 const SETTINGS_KEY = "nl-automate:newsletter-automation:settings:v1";
 const HISTORY_KEY = "nl-automate:newsletter-automation:history:v1";
+const SEEN_PAIR_IDS_KEY = "nl-automate:newsletter-automation:seen-pairs:v1";
 const DEFAULT_SETTINGS: AutomationSettings = {
   internationalUrl: "https://int.sentimentsexpress.com/",
   localUrl: "https://sentimentsexpress.com/",
@@ -51,8 +50,6 @@ const DEFAULT_SETTINGS: AutomationSettings = {
   thresholdUsd: "40",
   quantity: "10",
   excludeCategories: "",
-  avoidPrevious: false,
-  historyDays: "14",
   discountedOnly: false,
   newsletterDate: localDate(),
   scheduleEnabled: false,
@@ -124,6 +121,10 @@ function money(value: number, currency: string): string {
 
 function safeFilePart(value: string) {
   return value.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 45) || "newsletter";
+}
+
+function repeatGuardKeys(pair: ProductPair): string[] {
+  return [pair.id, `international:${pair.international.handle}`, `local:${pair.local.handle}`];
 }
 
 function rowsForSheet(pairs: ProductPair[], website: "international" | "local") {
@@ -230,6 +231,7 @@ function ProductCard({ pair, side, onRemove, onReplace, onMove, first, last, rep
 export function NewsletterAutomation() {
   const [settings, setSettings] = useLocalJson(SETTINGS_KEY, DEFAULT_SETTINGS);
   const [history, setHistory] = useLocalJson<NewsletterHistory[]>(HISTORY_KEY, []);
+  const [seenPairIds, setSeenPairIds] = useLocalJson<string[]>(SEEN_PAIR_IDS_KEY, []);
   const [high, setHigh] = useState<ProductPair[]>([]);
   const [low, setLow] = useState<ProductPair[]>([]);
   const [candidates, setCandidates] = useState<ProductPair[]>([]);
@@ -251,15 +253,10 @@ export function NewsletterAutomation() {
     setLoading(true);
     setError("");
     setStatus(scheduled ? "Weekly run started — fetching fresh store data…" : "Fetching live products and matching both stores…");
-    const days = Number(settings.historyDays) || 14;
-    const cutoff = Date.now() - days * 24 * 60 * 60 * 1000;
-    const excludedPairIds = settings.avoidPrevious
-      ? history.filter((record) => {
-          const newsletterTime = Date.parse(`${record.newsletterDate}T00:00:00`);
-          const timestamp = Number.isNaN(newsletterTime) ? new Date(record.createdAt).getTime() : newsletterTime;
-          return timestamp >= cutoff;
-        }).flatMap((record) => [...record.high, ...record.low].map((pair) => pair.id))
-      : [];
+    const excludedPairIds = [...new Set([
+      ...seenPairIds,
+      ...history.flatMap((record) => [...record.high, ...record.low].flatMap(repeatGuardKeys)),
+    ])];
     try {
       const response = await fetch("/api/newsletter-automation/discover", {
         method: "POST",
@@ -287,10 +284,16 @@ export function NewsletterAutomation() {
       setCandidates(data.pairs);
       setHigh(data.high);
       setLow(data.low);
+      setSeenPairIds((ids) => [...new Set([
+        ...ids,
+        ...history.flatMap((record) => [...record.high, ...record.low].flatMap(repeatGuardKeys)),
+        ...data.high!.flatMap(repeatGuardKeys),
+        ...data.low!.flatMap(repeatGuardKeys),
+      ])]);
       setHasGenerated(true);
       setApproved(false);
       setStatus(`${data.high.length} high-price and ${data.low.length} low-price matched pair(s) ready to review. ${data.warnings?.join(" ") ?? ""}`);
-      if (!data.high.length && !data.low.length) setStatus("No eligible matched products found. Try broader theme/category filters or a different threshold.");
+      if (!data.high.length && !data.low.length) setStatus("No new eligible matched products found. Previously generated products are skipped; try broader filters or check again after the store catalog changes.");
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not load product data.");
       setStatus("");
@@ -298,7 +301,7 @@ export function NewsletterAutomation() {
       busyRef.current = false;
       setLoading(false);
     }
-  }, [history, settings]);
+  }, [history, seenPairIds, setSeenPairIds, settings]);
 
   // Browser-side schedule: it runs only while this page is open. The saved
   // schedule survives reloads and catches up when the page is opened that day.
@@ -336,20 +339,23 @@ export function NewsletterAutomation() {
     const current = segment === "high" ? high : low;
     const candidatesForSlot = replacementOptions(segment, current[index].id);
     if (!candidatesForSlot.length) return;
-    const update = (items: ProductPair[]) => items.map((item, itemIndex) => itemIndex === index ? candidatesForSlot[0] : item);
+    const replacement = candidatesForSlot[0];
+    const update = (items: ProductPair[]) => items.map((item, itemIndex) => itemIndex === index ? replacement : item);
     if (segment === "high") setHigh(update); else setLow(update);
-  }, [high, low, replacementOptions]);
+    setSeenPairIds((ids) => [...new Set([...ids, ...repeatGuardKeys(replacement)])]);
+  }, [high, low, replacementOptions, setSeenPairIds]);
 
   const approveUncertain = useCallback((pair: ProductPair) => {
     const approvedPair = { ...pair, approved: true };
     setCandidates((items) => items.map((item) => item.id === pair.id ? approvedPair : item));
+    setSeenPairIds((ids) => [...new Set([...ids, ...repeatGuardKeys(pair)])]);
     const threshold = Number(settings.thresholdUsd) || 40;
     if (pair.international.price >= threshold) {
       setHigh((items) => items.length < Number(settings.quantity) && !items.some((item) => item.id === pair.id) ? [...items, approvedPair] : items);
     } else {
       setLow((items) => items.length < Number(settings.quantity) && !items.some((item) => item.id === pair.id) ? [...items, approvedPair] : items);
     }
-  }, [settings.quantity, settings.thresholdUsd]);
+  }, [setSeenPairIds, settings.quantity, settings.thresholdUsd]);
 
   const approveAndExport = useCallback(() => {
     if (!high.length && !low.length) return;
@@ -370,6 +376,19 @@ export function NewsletterAutomation() {
     setApproved(true);
     setStatus(`Approved and downloaded ${fileName}. Selection saved in this browser's history.`);
   }, [high, low, setHistory, settings]);
+
+  const deleteHistoryEntry = useCallback((id: string) => {
+    if (!window.confirm("Delete this newsletter from history? This will not reset the no-repeat product list.")) return;
+    const historicalPairIds = history.flatMap((record) => [...record.high, ...record.low].flatMap(repeatGuardKeys));
+    setSeenPairIds((ids) => [...new Set([...ids, ...historicalPairIds])]);
+    setHistory((items) => items.filter((item) => item.id !== id));
+  }, [history, setHistory, setSeenPairIds]);
+  const clearHistory = useCallback(() => {
+    if (!history.length || !window.confirm("Delete all saved newsletter history? Previously generated products will still be skipped.")) return;
+    const historicalPairIds = history.flatMap((record) => [...record.high, ...record.low].flatMap(repeatGuardKeys));
+    setSeenPairIds((ids) => [...new Set([...ids, ...historicalPairIds])]);
+    setHistory([]);
+  }, [history, setHistory, setSeenPairIds]);
 
   const activeCategories = useMemo(() => [...new Set([...COMMON_CATEGORIES, ...candidates.map((pair) => pair.international.productType).filter(Boolean)])].sort(), [candidates]);
   const selectedCategories = useMemo(() => splitList(settings.categories), [settings.categories]);
@@ -436,16 +455,7 @@ export function NewsletterAutomation() {
               <input type="checkbox" checked={settings.discountedOnly} onChange={(event) => updateSettings({ discountedOnly: event.target.checked })} className="h-4 w-4 accent-brand-600" />
               International products must be discounted
             </label>
-            <label className="flex items-center gap-2 self-end rounded-lg border border-slate-200 px-3 py-2.5 text-sm text-slate-700">
-              <input type="checkbox" checked={settings.avoidPrevious} onChange={(event) => updateSettings({ avoidPrevious: event.target.checked })} className="h-4 w-4 accent-brand-600" />
-              Avoid products selected recently
-            </label>
-            <label className="block">
-              <span className="mb-1.5 block text-xs font-medium text-slate-600">Exclusion lookback</span>
-              <select value={settings.historyDays} disabled={!settings.avoidPrevious} onChange={(event) => updateSettings({ historyDays: event.target.value as AutomationSettings["historyDays"] })} className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm disabled:bg-slate-50">
-                <option value="7">Previous 7 days</option><option value="14">Previous 14 days</option><option value="30">Previous 30 days</option>
-              </select>
-            </label>
+            <p className="self-end rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2.5 text-xs text-emerald-800">No-repeat is on in this browser: generated products are skipped until new eligible products run out.</p>
           </div>
           <div className="border-t border-slate-100 px-5 py-4">
             <div className="flex flex-wrap items-center gap-3">
@@ -490,8 +500,8 @@ export function NewsletterAutomation() {
         ) : null}
 
         <Card>
-          <CardHeader title={`Newsletter history · ${history.length}`} description="History is saved only in this browser. Download a past workbook again when needed." />
-          {history.length ? <div className="divide-y divide-slate-100">{history.map((entry) => <div key={entry.id} className="flex flex-wrap items-center justify-between gap-3 px-5 py-3"><div><div className="text-sm font-medium text-slate-800">{entry.newsletterDate} · {entry.theme || "Unthemed campaign"}</div><div className="mt-0.5 text-xs text-slate-500">{entry.high.length} high · {entry.low.length} low · ${entry.thresholdUsd} threshold · {new Date(entry.createdAt).toLocaleString()}</div><div className="mt-0.5 text-[11px] text-slate-400">{entry.exportName}</div></div><Button variant="secondary" onClick={() => downloadWorkbook(entry.high, entry.low, entry.exportName)}>Download again</Button></div>)}</div> : <p className="px-5 py-5 text-sm text-slate-500">No approved newsletters yet. After reviewing a selection, export it to save it here.</p>}
+          <CardHeader title={`Newsletter history · ${history.length}`} description="History is saved only in this browser. Deleting history does not reset the no-repeat product list." action={history.length ? <Button variant="danger" onClick={clearHistory}>Clear history</Button> : undefined} />
+          {history.length ? <div className="divide-y divide-slate-100">{history.map((entry) => <div key={entry.id} className="flex flex-wrap items-center justify-between gap-3 px-5 py-3"><div><div className="text-sm font-medium text-slate-800">{entry.newsletterDate} · {entry.theme || "Unthemed campaign"}</div><div className="mt-0.5 text-xs text-slate-500">{entry.high.length} high · {entry.low.length} low · ${entry.thresholdUsd} threshold · {new Date(entry.createdAt).toLocaleString()}</div><div className="mt-0.5 text-[11px] text-slate-400">{entry.exportName}</div></div><div className="flex gap-2"><Button variant="secondary" onClick={() => downloadWorkbook(entry.high, entry.low, entry.exportName)}>Download again</Button><Button variant="danger" onClick={() => deleteHistoryEntry(entry.id)}>Delete</Button></div></div>)}</div> : <p className="px-5 py-5 text-sm text-slate-500">No saved newsletters in history. New generations are still tracked separately to prevent repeats.</p>}
         </Card>
       </div>
     </>
