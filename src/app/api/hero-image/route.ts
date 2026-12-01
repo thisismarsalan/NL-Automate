@@ -19,6 +19,10 @@ const IMAGE_MODEL =
 /** Closest landscape ratio to the 1600×883 hero; the SVG cover-fits the rest. */
 const IMAGE_ASPECT_RATIO = "16:9";
 const MAX_PROMPT = 1500;
+const MAX_REFERENCE_IMAGES = 4;
+const MAX_IMAGE_BASE64_CHARS = 1_500_000;
+const MAX_TOTAL_IMAGE_BASE64_CHARS = 3_500_000;
+const ALLOWED_IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 
 function notConfigured() {
   return NextResponse.json(
@@ -39,9 +43,9 @@ export async function POST(request: Request) {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) return notConfigured();
 
-  let body: { prompt?: unknown };
+  let body: { prompt?: unknown; images?: unknown };
   try {
-    body = (await request.json()) as { prompt?: unknown };
+    body = (await request.json()) as { prompt?: unknown; images?: unknown };
   } catch {
     return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
   }
@@ -60,6 +64,36 @@ export async function POST(request: Request) {
     );
   }
 
+  const rawImages = body.images ?? [];
+  if (!Array.isArray(rawImages) || rawImages.length > MAX_REFERENCE_IMAGES) {
+    return NextResponse.json(
+      { error: `Attach no more than ${MAX_REFERENCE_IMAGES} reference images` },
+      { status: 422 }
+    );
+  }
+  const images: Array<{ mimeType: string; data: string }> = [];
+  let totalImageChars = 0;
+  for (const rawImage of rawImages) {
+    if (!rawImage || typeof rawImage !== "object") {
+      return NextResponse.json({ error: "Invalid reference image" }, { status: 422 });
+    }
+    const image = rawImage as { mimeType?: unknown; data?: unknown };
+    if (
+      typeof image.mimeType !== "string" ||
+      !ALLOWED_IMAGE_TYPES.has(image.mimeType) ||
+      typeof image.data !== "string" ||
+      !/^[A-Za-z0-9+/]+={0,2}$/.test(image.data) ||
+      image.data.length > MAX_IMAGE_BASE64_CHARS
+    ) {
+      return NextResponse.json({ error: "Reference images must be JPEG, PNG, or WebP and under 1 MB each" }, { status: 422 });
+    }
+    totalImageChars += image.data.length;
+    images.push({ mimeType: image.mimeType, data: image.data });
+  }
+  if (totalImageChars > MAX_TOTAL_IMAGE_BASE64_CHARS) {
+    return NextResponse.json({ error: "Reference images are too large; reduce the number or size of images" }, { status: 413 });
+  }
+
   try {
     const response = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models/${IMAGE_MODEL}:generateContent`,
@@ -70,7 +104,12 @@ export async function POST(request: Request) {
           "x-goog-api-key": apiKey,
         },
         body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }] }],
+          contents: [{
+            parts: [
+              ...images.map((image) => ({ inline_data: { mime_type: image.mimeType, data: image.data } })),
+              { text: prompt },
+            ],
+          }],
           generationConfig: {
             responseModalities: ["TEXT", "IMAGE"],
             imageConfig: { aspectRatio: IMAGE_ASPECT_RATIO },
