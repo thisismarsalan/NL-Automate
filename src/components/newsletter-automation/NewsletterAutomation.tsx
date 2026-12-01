@@ -126,29 +126,16 @@ function safeFilePart(value: string) {
   return value.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 45) || "newsletter";
 }
 
-function rowsForSheet(pairs: ProductPair[], website: "international" | "local", sequenceOffset = 0) {
-  const columns = [
-    "S.No.", "Product Name", "Actual Website Product Title", "Category", "SKU", "Product Identifier",
-    "Original Price", "Regular Price", "Selling Price", "Currency", "Discount %", "Product Link", "Image Link", "Stock Status",
-  ];
-  const rows: Record<string, string | number> [] = pairs.map((pair, index) => {
+function rowsForSheet(pairs: ProductPair[], website: "international" | "local") {
+  const priceColumn = website === "international" ? "Dollar Price" : "PKR Price";
+  const columns = ["Product Name", "Image Link", "Product Link", priceColumn];
+  const rows: Record<string, string | number> [] = pairs.map((pair) => {
     const product: StoreProduct = pair[website];
-    const canonicalName = pair.international.title;
     return {
-      "S.No.": sequenceOffset + index + 1,
-      "Product Name": canonicalName,
-      "Actual Website Product Title": product.title,
-      Category: product.productType || product.tags[0] || "Uncategorized",
-      SKU: product.sku,
-      "Product Identifier": product.handle,
-      "Original Price": product.regularPrice,
-      "Regular Price": product.regularPrice,
-      "Selling Price": product.price,
-      Currency: product.currency,
-      "Discount %": product.discountPercent ? `${product.discountPercent}%` : "—",
-      "Product Link": product.url,
+      "Product Name": pair.international.title,
       "Image Link": product.imageUrl,
-      "Stock Status": product.stockStatus,
+      "Product Link": product.url,
+      [priceColumn]: product.price,
     };
   });
   const sheet = XLSX.utils.json_to_sheet(rows, { header: columns });
