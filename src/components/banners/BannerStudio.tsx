@@ -608,12 +608,12 @@ export function BannerStudio() {
   const bannerGroups = useMemo(() => {
     const groups: BannerPriceSet[] = priceSets ?? (products.length ? [{ id: "products", title: "Banner set", products }] : []);
     return groups.map((group) => {
-      const groupHero = priceSets ? { ...hero, headline: group.title.replace(/^\d+\s*[·.-]\s*/, "") } : hero;
+      // Keep one editable hero headline and one uploaded/generated hero image shared across all PDF price sets.
       const generated = buildBannerSet({
         products: group.products,
         themeId,
         heroMode,
-        hero: groupHero,
+        hero,
         heroImage,
         heroTextSide,
         sections: includeSection ? sections : [],
@@ -1173,7 +1173,7 @@ export function BannerStudio() {
                       />
                     </div>
                   </div>
-                  <p className="text-[11px] text-slate-500">Upload/Paste image sets the hero directly. Add multiple references in the Gemini composer below to guide a new generation.</p>
+                  <p className="text-[11px] text-slate-500">{priceSets ? "Upload/Paste one hero image to reuse it across all four price sets. The product banners keep their own product photos." : "Upload/Paste image sets the hero directly. Add multiple references in the Gemini composer below to guide a new generation."}</p>
 
                   <div
                     className={`relative rounded-2xl border bg-white p-3 shadow-sm transition ${heroReferencesDragging ? "border-brand-500 ring-2 ring-brand-200" : "border-slate-200"}`}
@@ -1287,12 +1287,12 @@ export function BannerStudio() {
               <label className="block">
                 <span className="mb-1 block text-xs font-medium text-slate-600">Hero headline</span>
                 <input
-                  value={priceSets ? "Set by price group" : hero.headline}
-                  disabled={Boolean(priceSets)}
+                  value={hero.headline}
                   onChange={(e) => setHero((h) => ({ ...h, headline: e.target.value }))}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm focus:border-brand-500 focus:outline-none disabled:bg-slate-50 disabled:text-slate-500"
+                  placeholder="Type a custom headline"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm focus:border-brand-500 focus:outline-none"
                 />
-                {priceSets ? <p className="text-[11px] text-slate-500">Each PDF set automatically uses its High/Low and USD/PKR heading.</p> : null}
+                {priceSets ? <p className="text-[11px] text-slate-500">This custom headline is applied to all four price-set hero banners.</p> : null}
               </label>
               <label className="block">
                 <span className="mb-1 block text-xs font-medium text-slate-600">Sub-headline</span>
