@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { ClipboardEvent as ReactClipboardEvent, DragEvent as ReactDragEvent } from "react";
 
 import {
   DEFAULT_HERO,
@@ -47,7 +48,7 @@ const EMPTY_CAMPAIGN_MAP: CampaignColumnMap = {
 };
 
 const MAX_HERO_IMAGE_BYTES = 8 * 1024 * 1024;
-const MAX_HERO_REFERENCE_IMAGES = 4;
+const MAX_HERO_REFERENCE_IMAGES = 3;
 const MAX_HERO_REFERENCE_BYTES = 600 * 1024;
 
 interface HeroReferenceImage {
@@ -131,6 +132,7 @@ export function BannerStudio() {
   const [hero, setHero] = useState({ ...DEFAULT_HERO });
   const [heroImage, setHeroImage] = useState("");
   const [heroReferences, setHeroReferences] = useState<HeroReferenceImage[]>([]);
+  const [heroReferencesDragging, setHeroReferencesDragging] = useState(false);
   const [heroTextSide, setHeroTextSide] = useState<HeroTextSide>("right");
   const [heroPrompt, setHeroPrompt] = useState("");
   const [aiConfigured, setAiConfigured] = useState<boolean | null>(null);
@@ -510,19 +512,28 @@ export function BannerStudio() {
     }
   }, [flash, onHeroFile]);
 
-  useEffect(() => {
-    if (heroMode !== "photo") return;
-    const handlePaste = (event: ClipboardEvent) => {
-      const imageFiles = Array.from(event.clipboardData?.items ?? [])
-        .filter((item) => item.type.startsWith("image/"))
-        .map((item) => item.getAsFile()).filter((file): file is File => Boolean(file));
-      if (!imageFiles.length) return;
-      event.preventDefault();
-      void addHeroReferences(imageFiles);
-    };
-    window.addEventListener("paste", handlePaste);
-    return () => window.removeEventListener("paste", handlePaste);
-  }, [addHeroReferences, heroMode]);
+  const onPasteHeroReferences = useCallback((event: ReactClipboardEvent<HTMLTextAreaElement>) => {
+    const imageFiles = Array.from(event.clipboardData.items)
+      .filter((item) => item.type.startsWith("image/"))
+      .map((item) => item.getAsFile())
+      .filter((file): file is File => Boolean(file));
+    if (!imageFiles.length) {
+      imageFiles.push(...Array.from(event.clipboardData.files).filter((file) => file.type.startsWith("image/")));
+    }
+    if (!imageFiles.length) return;
+    event.preventDefault();
+    void addHeroReferences(imageFiles);
+  }, [addHeroReferences]);
+
+  const onDropHeroReferences = useCallback((event: ReactDragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    const files = Array.from(event.dataTransfer.files).filter((file) => file.type.startsWith("image/"));
+    if (!files.length) {
+      flash("Drop image files to attach them as references.");
+      return;
+    }
+    void addHeroReferences(files);
+  }, [addHeroReferences, flash]);
 
   const generateHero = useCallback(async () => {
     setAiBusy(true);
@@ -1142,7 +1153,14 @@ export function BannerStudio() {
                   </div>
                   <p className="text-[11px] text-slate-500">Upload/Paste image sets the hero directly. Add multiple references in the Gemini composer below to guide a new generation.</p>
 
-                  <div className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm">
+                  <div
+                    className={`relative rounded-2xl border bg-white p-3 shadow-sm transition ${heroReferencesDragging ? "border-brand-500 ring-2 ring-brand-200" : "border-slate-200"}`}
+                    onDragEnter={(event) => { if (Array.from(event.dataTransfer.types).includes("Files")) { event.preventDefault(); setHeroReferencesDragging(true); } }}
+                    onDragOver={(event) => { if (Array.from(event.dataTransfer.types).includes("Files")) event.preventDefault(); }}
+                    onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setHeroReferencesDragging(false); }}
+                    onDrop={(event) => { setHeroReferencesDragging(false); onDropHeroReferences(event); }}
+                  >
+                    {heroReferencesDragging ? <div className="pointer-events-none absolute inset-2 z-10 flex items-center justify-center rounded-xl border-2 border-dashed border-brand-500 bg-brand-50/95 text-sm font-semibold text-brand-800">Drop up to {MAX_HERO_REFERENCE_IMAGES} reference images here</div> : null}
                     <div className="mb-3 flex items-center justify-between gap-2 px-1">
                       <div>
                         <div className="text-sm font-semibold text-slate-800">Create with Gemini</div>
@@ -1166,10 +1184,11 @@ export function BannerStudio() {
                     <textarea
                       value={heroPrompt}
                       onChange={(e) => setHeroPrompt(e.target.value)}
+                      onPaste={onPasteHeroReferences}
                       rows={4}
                       maxLength={1500}
                       className="w-full resize-y border-0 bg-transparent px-2 py-2 text-sm leading-relaxed text-slate-800 outline-none placeholder:text-slate-400 focus:ring-0"
-                      placeholder="Message Gemini… Describe the hero image you want. Paste images here or attach references below."
+                      placeholder="Message Gemini… Describe the hero image you want. Paste one or more images here, drag them in, or attach files below."
                       aria-label="Describe the hero image and paste reference images"
                     />
                     <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3">
@@ -1181,7 +1200,7 @@ export function BannerStudio() {
                         className="hidden"
                         onChange={(event) => { void addHeroReferences(Array.from(event.target.files ?? [])); event.currentTarget.value = ""; }}
                       />
-                      <Button variant="secondary" onClick={() => heroReferencesFileRef.current?.click()} disabled={heroReferences.length >= MAX_HERO_REFERENCE_IMAGES}>＋ Add images</Button>
+                      <Button variant="secondary" onClick={() => heroReferencesFileRef.current?.click()} disabled={heroReferences.length >= MAX_HERO_REFERENCE_IMAGES}>＋ Add up to {MAX_HERO_REFERENCE_IMAGES}</Button>
                       <Button variant="secondary" onClick={() => void pasteHeroReferences()} disabled={heroReferences.length >= MAX_HERO_REFERENCE_IMAGES}>Paste references</Button>
                       <Button variant="ghost" onClick={() => void copyPrompt()} disabled={!heroPrompt.trim()}>Copy prompt</Button>
                       <Button variant="ghost" onClick={() => setHeroPrompt(suggestHeroPrompt(hero.headline, theme, heroTextSide))}>Reset</Button>
@@ -1191,7 +1210,7 @@ export function BannerStudio() {
                         </Button>
                       </div>
                     </div>
-                    <p className="mt-2 px-1 text-[10px] text-slate-400">Reference images are resized before sending. JPEG, PNG, and WebP are supported; maximum 4 images.</p>
+                    <p className="mt-2 px-1 text-[10px] text-slate-400">Paste, multi-select, or drag-and-drop up to 3 reference images. Images are resized before sending; JPEG, PNG, and WebP are supported.</p>
                     {aiConfigured === false ? (
                       <p className="mt-2 text-[11px] leading-relaxed text-slate-500">
                         Set <code className="rounded bg-slate-100 px-1">GEMINI_API_KEY</code> in Vercel →
