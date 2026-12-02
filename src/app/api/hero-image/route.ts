@@ -115,16 +115,22 @@ export async function POST(request: Request) {
             imageConfig: { aspectRatio: IMAGE_ASPECT_RATIO },
           },
         }),
+        signal: AbortSignal.timeout(50_000),
       }
     );
 
     if (!response.ok) {
       const detail = await response.text().catch(() => "");
+      let providerMessage = detail;
+      try {
+        const parsed = JSON.parse(detail) as { error?: { message?: string } };
+        providerMessage = parsed.error?.message || detail;
+      } catch { /* Keep a short raw response when the provider did not send JSON. */ }
       return NextResponse.json(
         {
           error: "upstream",
-          message: `Image API responded ${response.status}${
-            detail ? ` — ${detail.slice(0, 200)}` : ""
+          message: `Gemini request failed (${response.status})${
+            providerMessage ? `: ${providerMessage.slice(0, 500)}` : ". Check the Gemini API key and model configuration."
           }`,
         },
         { status: 502 }
@@ -132,6 +138,7 @@ export async function POST(request: Request) {
     }
 
     const json = (await response.json()) as {
+      promptFeedback?: { blockReason?: string };
       candidates?: Array<{
         finishReason?: string;
         content?: {
@@ -157,12 +164,13 @@ export async function POST(request: Request) {
 
     if (!image) {
       const reason = json.candidates?.[0]?.finishReason;
+      const blockReason = json.promptFeedback?.blockReason;
       return NextResponse.json(
         {
           error: "upstream",
-          message: `Image API returned no image${
-            reason ? ` (${reason})` : ""
-          }`,
+          message: blockReason
+            ? `Gemini blocked this prompt (${blockReason}). Try changing the prompt or removing a reference image.`
+            : `Gemini returned no image${reason ? ` (${reason})` : ". Try a more specific prompt or fewer reference images."}`,
         },
         { status: 502 }
       );
@@ -173,10 +181,16 @@ export async function POST(request: Request) {
       revisedPrompt: text || null,
       model: IMAGE_MODEL,
     });
-  } catch {
+  } catch (error) {
+    const timedOut = error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError");
     return NextResponse.json(
-      { error: "network", message: "Could not reach the image API" },
-      { status: 502 }
+      {
+        error: timedOut ? "timeout" : "network",
+        message: timedOut
+          ? "Gemini took too long to respond. Try again with fewer or smaller reference images."
+          : "Could not reach the Gemini image API. Please try again.",
+      },
+      { status: timedOut ? 504 : 502 }
     );
   }
 }

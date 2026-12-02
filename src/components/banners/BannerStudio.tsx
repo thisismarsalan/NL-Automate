@@ -542,6 +542,8 @@ export function BannerStudio() {
   const generateHero = useCallback(async () => {
     setAiBusy(true);
     setHeroGenerationError("");
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 55_000);
     try {
       const response = await fetch("/api/hero-image", {
         method: "POST",
@@ -550,8 +552,15 @@ export function BannerStudio() {
           prompt: heroPrompt,
           images: heroReferences.map((image) => ({ mimeType: image.mimeType, data: image.dataUrl.split(",")[1] ?? "" })),
         }),
+        signal: controller.signal,
       });
-      const data = (await response.json()) as { image?: string; message?: string; error?: string };
+      const responseText = await response.text();
+      let data: { image?: string; message?: string; error?: string };
+      try {
+        data = JSON.parse(responseText) as typeof data;
+      } catch {
+        throw new Error(responseText.slice(0, 300) || `Image service returned an unreadable response (${response.status}).`);
+      }
       if (!response.ok || !data.image) {
         if (data.error === "not-configured") setAiConfigured(false);
         const message = data.message ?? (data.error && data.error !== "not-configured" ? data.error : "AI generation failed.");
@@ -564,10 +573,13 @@ export function BannerStudio() {
       setHeroMode("photo");
       flash("Hero image generated and previewed below.");
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Could not reach the image API.";
+      const message = error instanceof Error && error.name === "AbortError"
+        ? "Image generation timed out after 55 seconds. Try again with fewer or smaller reference images."
+        : error instanceof Error ? error.message : "Could not reach the Gemini image API.";
       setHeroGenerationError(message);
       flash(message);
     } finally {
+      window.clearTimeout(timeoutId);
       setAiBusy(false);
     }
   }, [flash, heroPrompt, heroReferences]);
