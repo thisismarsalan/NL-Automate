@@ -48,7 +48,7 @@ Choose a preset theme and adjust the hero copy/text side and section settings be
 
 Banner Studio also accepts a link-enabled Newsletter Automation PDF. It reads its product names, image/product links, USD/PKR prices, and High/Low sections, then builds four separate banner sets: High USD, High PKR, Low USD, and Low PKR. Set-specific hero titles and filenames keep the four exports distinct; use the ZIP export to download all sets together. Scanned PDFs without selectable text and embedded product links are not supported.
 
-Hero images can be uploaded or pasted from the clipboard (button or Ctrl+V/⌘+V outside text fields). The Gemini-style prompt composer accepts up to four uploaded or pasted reference images alongside the text prompt; references are resized client-side before sending. In-app image generation is optional and uses Google Gemini when `GEMINI_API_KEY` is configured in Vercel; without the key, the copy-prompt and upload workflow remains available. `GEMINI_IMAGE_MODEL` overrides the default model (`gemini-2.5-flash-image`). Never put API keys in source code or chat.
+Hero images can be uploaded or pasted from the clipboard (button or Ctrl+V/⌘+V outside text fields). The Gemini-style prompt composer accepts up to three uploaded, pasted, or drag-and-dropped reference images alongside the text prompt; references are resized client-side before sending. In-app image generation is optional and uses Google Gemini when `GEMINI_API_KEY` is configured in Vercel; without the key, the copy-prompt and upload workflow remains available. `GEMINI_IMAGE_MODEL` overrides the default model (`gemini-2.5-flash-image`). Never put API keys in source code or chat.
 
 ## Newsletter Automation
 

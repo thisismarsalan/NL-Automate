@@ -19,7 +19,7 @@ const IMAGE_MODEL =
 /** Closest landscape ratio to the 1600×883 hero; the SVG cover-fits the rest. */
 const IMAGE_ASPECT_RATIO = "16:9";
 const MAX_PROMPT = 1500;
-const MAX_REFERENCE_IMAGES = 4;
+const MAX_REFERENCE_IMAGES = 3;
 const MAX_IMAGE_BASE64_CHARS = 1_500_000;
 const MAX_TOTAL_IMAGE_BASE64_CHARS = 3_500_000;
 const ALLOWED_IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
