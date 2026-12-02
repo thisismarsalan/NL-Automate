@@ -106,7 +106,7 @@ export async function POST(request: Request) {
         body: JSON.stringify({
           contents: [{
             parts: [
-              ...images.map((image) => ({ inline_data: { mime_type: image.mimeType, data: image.data } })),
+              ...images.map((image) => ({ inlineData: { mimeType: image.mimeType, data: image.data } })),
               { text: prompt },
             ],
           }],
