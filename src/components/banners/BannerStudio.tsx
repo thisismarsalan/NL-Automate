@@ -131,6 +131,8 @@ export function BannerStudio() {
   const [heroMode, setHeroMode] = useState<HeroMode>("collage");
   const [hero, setHero] = useState({ ...DEFAULT_HERO });
   const [heroImage, setHeroImage] = useState("");
+  const [heroImageGenerated, setHeroImageGenerated] = useState(false);
+  const [heroGenerationError, setHeroGenerationError] = useState("");
   const [heroReferences, setHeroReferences] = useState<HeroReferenceImage[]>([]);
   const [heroReferencesDragging, setHeroReferencesDragging] = useState(false);
   const [heroTextSide, setHeroTextSide] = useState<HeroTextSide>("right");
@@ -432,6 +434,8 @@ export function BannerStudio() {
       }
       try {
         setHeroImage(await readAsDataUrl(file));
+        setHeroImageGenerated(false);
+        setHeroGenerationError("");
         setHeroMode("photo");
         flash("Hero image set");
       } catch {
@@ -537,6 +541,7 @@ export function BannerStudio() {
 
   const generateHero = useCallback(async () => {
     setAiBusy(true);
+    setHeroGenerationError("");
     try {
       const response = await fetch("/api/hero-image", {
         method: "POST",
@@ -549,14 +554,19 @@ export function BannerStudio() {
       const data = (await response.json()) as { image?: string; message?: string; error?: string };
       if (!response.ok || !data.image) {
         if (data.error === "not-configured") setAiConfigured(false);
-        flash(data.message ?? (data.error && data.error !== "not-configured" ? data.error : "AI generation failed."));
+        const message = data.message ?? (data.error && data.error !== "not-configured" ? data.error : "AI generation failed.");
+        setHeroGenerationError(message);
+        flash(message);
         return;
       }
       setHeroImage(data.image);
+      setHeroImageGenerated(true);
       setHeroMode("photo");
-      flash("Hero image generated — refine the prompt and regenerate any time.");
-    } catch {
-      flash("Could not reach the image API.");
+      flash("Hero image generated and previewed below.");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Could not reach the image API.";
+      setHeroGenerationError(message);
+      flash(message);
     } finally {
       setAiBusy(false);
     }
@@ -1211,6 +1221,18 @@ export function BannerStudio() {
                       </div>
                     </div>
                     <p className="mt-2 px-1 text-[10px] text-slate-400">Paste, multi-select, or drag-and-drop up to 3 reference images. Images are resized before sending; JPEG, PNG, and WebP are supported.</p>
+                    {aiBusy ? <p role="status" className="mt-3 rounded-lg bg-brand-50 px-3 py-2 text-xs font-medium text-brand-800">Gemini is generating your image. It will appear here when ready…</p> : null}
+                    {heroGenerationError ? <p role="alert" className="mt-3 rounded-lg bg-rose-50 px-3 py-2 text-xs font-medium text-rose-800">Image generation failed: {heroGenerationError}</p> : null}
+                    {heroImageGenerated && heroImage ? (
+                      <div className="mt-3 overflow-hidden rounded-xl border border-emerald-200 bg-slate-50">
+                        <div className="flex items-center justify-between gap-2 border-b border-emerald-100 bg-emerald-50 px-3 py-2">
+                          <span className="text-xs font-semibold text-emerald-800">Generated hero · applied to banner preview</span>
+                          <button type="button" onClick={() => { setHeroImage(""); setHeroImageGenerated(false); }} className="text-xs font-medium text-slate-600 hover:text-slate-900">Remove</button>
+                        </div>
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img src={heroImage} alt="Generated hero image preview" className="max-h-80 w-full bg-slate-100 object-contain" />
+                      </div>
+                    ) : null}
                     {aiConfigured === false ? (
                       <p className="mt-2 text-[11px] leading-relaxed text-slate-500">
                         Set <code className="rounded bg-slate-100 px-1">GEMINI_API_KEY</code> in Vercel →
