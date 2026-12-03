@@ -1,6 +1,7 @@
 import Link from "next/link";
 
 import { ButtonLink, Card, CardHeader, PageHeader } from "@/components/ui";
+import { WorkspaceBackup } from "@/components/WorkspaceBackup";
 
 export const metadata = { title: "Design Studio" };
 
@@ -116,6 +117,8 @@ export default function HomePage() {
             ))}
           </div>
         </section>
+
+        <WorkspaceBackup />
       </div>
     </>
   );

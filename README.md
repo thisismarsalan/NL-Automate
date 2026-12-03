@@ -77,7 +77,7 @@ These routes support design and product selection; there are no newsletter-sendi
 
 ## Direct access and data storage
 
-The app opens directly without sign-in. Workspace content is saved in this browser's local storage: newsletter settings/history/no-repeat IDs, custom banner templates, and the email-editor draft. This is device/browser-specific and is not shared with other users or synced across devices. Clearing browser site data can erase these local records, so export any important work. Supabase tables and auth configuration may remain in the connected project, but the public app does not use authenticated cloud sync in direct-access mode. No Supabase credentials are required for the core workspace UI.
+The app opens directly without sign-in. Workspace content is saved in this browser's local storage: newsletter settings/history/no-repeat IDs, custom banner templates, and the email-editor draft. This is device/browser-specific and is not shared with other users or synced across devices. Use the **Workspace backup** card on the home page to download a JSON backup or restore it on another browser; restore replaces this browser's saved workspace data. Clearing browser site data can erase local records, so keep backups somewhere safe. Supabase tables and auth configuration may remain in the connected project, but the public app does not use authenticated cloud sync in direct-access mode. No Supabase credentials are required for the core workspace UI.
 
 ## Local development
 
