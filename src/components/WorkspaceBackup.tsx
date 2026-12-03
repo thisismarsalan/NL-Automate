@@ -43,11 +43,7 @@ function isValidSettings(value: unknown): boolean {
     isString(value.quantity) &&
     isString(value.excludeCategories) &&
     typeof value.discountedOnly === "boolean" &&
-    isString(value.newsletterDate) &&
-    typeof value.scheduleEnabled === "boolean" &&
-    isString(value.scheduleDay) &&
-    isString(value.scheduleTime) &&
-    isString(value.lastScheduledDate)
+    isString(value.newsletterDate)
   );
 }
 
