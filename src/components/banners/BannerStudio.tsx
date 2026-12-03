@@ -7,7 +7,7 @@ import {
   DEFAULT_HERO,
   DEFAULT_SECTION,
 } from "@/lib/banners/types";
-import type { BannerTheme, CampaignIssue, HeroMode, HeroTextSide, Product } from "@/lib/banners/types";
+import type { BannerTheme, BannerThemeOverrides, CampaignIssue, HeroMode, HeroTextSide, Product } from "@/lib/banners/types";
 import { getTheme, THEMES } from "@/lib/banners/themes";
 import {
   detectSheetMode,
@@ -50,6 +50,15 @@ const EMPTY_CAMPAIGN_MAP: CampaignColumnMap = {
 const MAX_HERO_IMAGE_BYTES = 8 * 1024 * 1024;
 const MAX_HERO_REFERENCE_IMAGES = 3;
 const MAX_HERO_REFERENCE_BYTES = 600 * 1024;
+const FONT_OPTIONS = [
+  { name: "Playfair Display", value: "'Playfair Display', Georgia, 'Times New Roman', serif" },
+  { name: "Georgia", value: "Georgia, 'Times New Roman', serif" },
+  { name: "Times New Roman", value: "'Times New Roman', Times, serif" },
+  { name: "Poppins", value: "Poppins, 'Segoe UI', Helvetica, Arial, sans-serif" },
+  { name: "Arial", value: "Arial, Helvetica, sans-serif" },
+  { name: "Trebuchet MS", value: "'Trebuchet MS', Arial, sans-serif" },
+  { name: "Verdana", value: "Verdana, Arial, sans-serif" },
+];
 
 interface HeroReferenceImage {
   id: string;
@@ -128,6 +137,7 @@ export function BannerStudio() {
   const [parseError, setParseError] = useState<string | null>(null);
 
   const [themeId, setThemeId] = useState<string>(THEMES[0].id);
+  const [themeOverrides, setThemeOverrides] = useState<BannerThemeOverrides>({});
   const [heroMode, setHeroMode] = useState<HeroMode>("collage");
   const [hero, setHero] = useState({ ...DEFAULT_HERO });
   const [heroImage, setHeroImage] = useState("");
@@ -146,7 +156,8 @@ export function BannerStudio() {
   const [busy, setBusy] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const theme: BannerTheme = getTheme(themeId);
+  const baseTheme: BannerTheme = getTheme(themeId);
+  const theme: BannerTheme = useMemo(() => ({ ...baseTheme, ...themeOverrides }), [baseTheme, themeOverrides]);
 
   const flash = useCallback((message: string) => {
     setNotice(message);
@@ -612,6 +623,7 @@ export function BannerStudio() {
       const generated = buildBannerSet({
         products: group.products,
         themeId,
+        themeOverrides,
         heroMode,
         hero,
         heroImage,
@@ -627,7 +639,7 @@ export function BannerStudio() {
         })),
       };
     });
-  }, [priceSets, products, themeId, heroMode, hero, heroImage, heroTextSide, includeSection, sections]);
+  }, [priceSets, products, themeId, themeOverrides, heroMode, hero, heroImage, heroTextSide, includeSection, sections]);
   const banners = useMemo(() => bannerGroups.flatMap((group) => group.banners), [bannerGroups]);
 
   const exportSvg = useCallback((item: BannerSpec) => {
@@ -1098,7 +1110,7 @@ export function BannerStudio() {
                   <button
                     key={t.id}
                     type="button"
-                    onClick={() => setThemeId(t.id)}
+                    onClick={() => { setThemeId(t.id); setThemeOverrides({}); }}
                     className={`flex items-center gap-2.5 rounded-lg border px-3 py-2 text-left text-sm transition ${
                       themeId === t.id
                         ? "border-brand-500 bg-brand-50 ring-1 ring-brand-200"
@@ -1109,6 +1121,31 @@ export function BannerStudio() {
                     <span className="font-medium text-slate-800">{t.name}</span>
                   </button>
                 ))}
+              </div>
+
+              <div className="mt-4 rounded-xl border border-slate-200 p-3">
+                <div className="mb-3 flex items-center justify-between gap-2">
+                  <div><h3 className="text-xs font-semibold text-slate-800">Custom palette & typography</h3><p className="mt-0.5 text-[11px] text-slate-500">Adjust colors and fonts; changes update every banner preview.</p></div>
+                  <button type="button" onClick={() => setThemeOverrides({})} className="text-xs font-medium text-brand-700 hover:text-brand-900">Reset</button>
+                </div>
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                  {([
+                    { key: "background", label: "Product panel", value: themeOverrides.background ?? baseTheme.background },
+                    { key: "heroBackground", label: "Hero background", value: themeOverrides.heroBackground ?? baseTheme.heroBackground },
+                    { key: "primary", label: "Accent / badge", value: themeOverrides.primary ?? baseTheme.primary },
+                    { key: "text", label: "Text", value: themeOverrides.text ?? baseTheme.text },
+                  ] as const).map((color) => (
+                    <label key={color.key} className="flex items-center gap-2 rounded-lg border border-slate-100 px-2 py-1.5 text-[11px] text-slate-600">
+                      <input type="color" value={color.value} onChange={(event) => setThemeOverrides((current) => ({ ...current, [color.key]: event.target.value }))} className="h-7 w-8 cursor-pointer rounded border-0 bg-transparent p-0" />
+                      <span>{color.label}</span>
+                    </label>
+                  ))}
+                </div>
+                <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                  <label className="block"><span className="mb-1 block text-[11px] font-medium text-slate-600">Headline font</span><select value={themeOverrides.headlineFont ?? baseTheme.headlineFont} onChange={(event) => setThemeOverrides((current) => ({ ...current, headlineFont: event.target.value }))} className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs">{FONT_OPTIONS.map((font) => <option key={font.name} value={font.value}>{font.name}</option>)}</select></label>
+                  <label className="block"><span className="mb-1 block text-[11px] font-medium text-slate-600">Product / body font</span><select value={themeOverrides.bodyFont ?? baseTheme.bodyFont} onChange={(event) => setThemeOverrides((current) => ({ ...current, bodyFont: event.target.value }))} className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs">{FONT_OPTIONS.map((font) => <option key={font.name} value={font.value}>{font.name}</option>)}</select></label>
+                </div>
+                <p className="mt-2 text-[10px] text-slate-400">Font choice applies to editable SVG and raster exports, using fonts installed on the viewing system.</p>
               </div>
 
               <div className="mt-4 mb-2 text-xs font-medium text-slate-600">Hero layout</div>

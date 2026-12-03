@@ -69,6 +69,8 @@ export interface BannerTheme {
   swatch: string;
 }
 
+export type BannerThemeOverrides = Partial<Pick<BannerTheme, "background" | "heroBackground" | "primary" | "text" | "headlineFont" | "bodyFont">>;
+
 export type HeroMode = "collage" | "photo";
 
 export const HERO_WIDTH = 1600;
