@@ -73,6 +73,18 @@ interface BannerPriceSet {
   products: Product[];
 }
 
+interface CustomBannerTemplate {
+  id: string;
+  name: string;
+  baseThemeId: string;
+  themeOverrides: BannerThemeOverrides;
+  designImage: string;
+}
+
+const CUSTOM_TEMPLATES_STORAGE_KEY = "nl-automate.custom-banner-templates.v1";
+const MAX_CUSTOM_TEMPLATE_IMAGE_BYTES = 850 * 1024;
+const MAX_CUSTOM_TEMPLATES = 8;
+
 function readAsDataUrl(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -80,6 +92,30 @@ function readAsDataUrl(blob: Blob): Promise<string> {
     reader.onerror = () => reject(reader.error ?? new Error("Could not read file"));
     reader.readAsDataURL(blob);
   });
+}
+
+async function prepareCustomTemplateImage(file: File): Promise<string> {
+  if (!file.type.startsWith("image/")) throw new Error("Choose an image file for the template.");
+  if (file.size > 12 * 1024 * 1024) throw new Error("Template image must be 12 MB or smaller before compression.");
+  const bitmap = await createImageBitmap(file);
+  let scale = Math.min(1, 1600 / Math.max(bitmap.width, bitmap.height));
+  let blob: Blob | null = null;
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    const context = canvas.getContext("2d");
+    if (!context) break;
+    context.fillStyle = "#ffffff";
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.76));
+    if (blob && blob.size <= MAX_CUSTOM_TEMPLATE_IMAGE_BYTES) break;
+    scale *= 0.75;
+  }
+  bitmap.close();
+  if (!blob || blob.size > MAX_CUSTOM_TEMPLATE_IMAGE_BYTES) throw new Error("Template image could not be compressed under 850 KB.");
+  return readAsDataUrl(blob);
 }
 
 async function prepareHeroReference(file: File): Promise<HeroReferenceImage> {
@@ -137,6 +173,9 @@ export function BannerStudio() {
   const [parseError, setParseError] = useState<string | null>(null);
 
   const [themeId, setThemeId] = useState<string>(THEMES[0].id);
+  const [selectedTemplateIds, setSelectedTemplateIds] = useState<string[]>([THEMES[0].id]);
+  const [customTemplates, setCustomTemplates] = useState<CustomBannerTemplate[]>([]);
+  const [customTemplatesReady, setCustomTemplatesReady] = useState(false);
   const [themeOverrides, setThemeOverrides] = useState<BannerThemeOverrides>({});
   const [heroMode, setHeroMode] = useState<HeroMode>("collage");
   const [hero, setHero] = useState({ ...DEFAULT_HERO });
@@ -156,13 +195,76 @@ export function BannerStudio() {
   const [busy, setBusy] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const baseTheme: BannerTheme = getTheme(themeId);
-  const theme: BannerTheme = useMemo(() => ({ ...baseTheme, ...themeOverrides }), [baseTheme, themeOverrides]);
+  const activeTemplateId = selectedTemplateIds[0] ?? themeId;
+  const activeCustomTemplate = customTemplates.find((template) => template.id === activeTemplateId);
+  const activeBaseThemeId = activeCustomTemplate?.baseThemeId ?? themeId;
+  const activeThemeOverrides = activeCustomTemplate?.themeOverrides ?? themeOverrides;
+  const baseTheme: BannerTheme = getTheme(activeBaseThemeId);
+  const theme: BannerTheme = useMemo(() => ({ ...baseTheme, ...activeThemeOverrides }), [baseTheme, activeThemeOverrides]);
 
   const flash = useCallback((message: string) => {
     setNotice(message);
     window.setTimeout(() => setNotice(null), 4000);
   }, []);
+
+  useEffect(() => {
+    let templates: CustomBannerTemplate[] = [];
+    let loadError = false;
+    try {
+      const stored = localStorage.getItem(CUSTOM_TEMPLATES_STORAGE_KEY);
+      if (stored) {
+        const parsed = JSON.parse(stored) as CustomBannerTemplate[];
+        if (Array.isArray(parsed)) templates = parsed.filter((item) => item && typeof item.id === "string" && typeof item.name === "string" && typeof item.designImage === "string" && THEMES.some((preset) => preset.id === item.baseThemeId)).slice(0, MAX_CUSTOM_TEMPLATES);
+      }
+    } catch {
+      loadError = true;
+    }
+    queueMicrotask(() => {
+      setCustomTemplates(templates);
+      setCustomTemplatesReady(true);
+      if (loadError) setNotice("Saved custom templates could not be loaded from this browser.");
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!customTemplatesReady) return;
+    try {
+      localStorage.setItem(CUSTOM_TEMPLATES_STORAGE_KEY, JSON.stringify(customTemplates));
+    } catch {
+      queueMicrotask(() => setNotice("Browser storage is full. Delete a custom template or use a smaller design image."));
+    }
+  }, [customTemplates, customTemplatesReady]);
+
+  const updateActiveTemplateOverrides = useCallback((patch: BannerThemeOverrides) => {
+    if (activeCustomTemplate) {
+      setCustomTemplates((current) => current.map((template) => template.id === activeCustomTemplate.id
+        ? { ...template, themeOverrides: { ...template.themeOverrides, ...patch } }
+        : template));
+    } else {
+      setThemeOverrides((current) => ({ ...current, ...patch }));
+    }
+  }, [activeCustomTemplate]);
+
+  const addCustomTemplate = useCallback(async (file: File | null) => {
+    if (!file) return;
+    if (customTemplates.length >= MAX_CUSTOM_TEMPLATES) {
+      flash(`You can save up to ${MAX_CUSTOM_TEMPLATES} custom templates in this browser.`);
+      return;
+    }
+    try {
+      const designImage = await prepareCustomTemplateImage(file);
+      const id = `custom-${crypto.randomUUID()}`;
+      const name = file.name.replace(/\.[^.]+$/, "").slice(0, 40) || "My design";
+      const template: CustomBannerTemplate = { id, name, baseThemeId: activeBaseThemeId, themeOverrides: { ...activeThemeOverrides }, designImage };
+      setCustomTemplates((current) => [...current, template]);
+      setSelectedTemplateIds([id]);
+      setThemeId(template.baseThemeId);
+      setHeroMode("photo");
+      flash("Custom design saved to your template library. Edit its name, colors, and fonts here.");
+    } catch (error) {
+      flash(error instanceof Error ? error.message : "Could not add this template image.");
+    }
+  }, [activeBaseThemeId, activeThemeOverrides, customTemplates.length, flash]);
 
   // Ask the server once whether AI generation is available, so the button can say so up front.
   useEffect(() => {
@@ -618,28 +720,38 @@ export function BannerStudio() {
 
   const bannerGroups = useMemo(() => {
     const groups: BannerPriceSet[] = priceSets ?? (products.length ? [{ id: "products", title: "Banner set", products }] : []);
-    return groups.map((group) => {
-      // Keep one editable hero headline and one uploaded/generated hero image shared across all PDF price sets.
+    const activeIds = selectedTemplateIds.length ? selectedTemplateIds : [themeId];
+    return groups.flatMap((group) => activeIds.map((templateId) => {
+      const customTemplate = customTemplates.find((template) => template.id === templateId);
+      const preset = THEMES.find((item) => item.id === templateId);
+      const variantThemeId = customTemplate?.baseThemeId ?? preset?.id ?? themeId;
+      const variantOverrides = customTemplate?.themeOverrides ?? themeOverrides;
+      const designImage = customTemplate?.designImage || heroImage;
+      const variantName = customTemplate?.name ?? preset?.name ?? "Banner design";
       const generated = buildBannerSet({
         products: group.products,
-        themeId,
-        themeOverrides,
-        heroMode,
+        themeId: variantThemeId,
+        themeOverrides: variantOverrides,
+        heroMode: customTemplate?.designImage ? "photo" : heroMode,
         hero,
-        heroImage,
+        heroImage: designImage,
         heroTextSide,
         sections: includeSection ? sections : [],
       });
+      const variantId = templateId.replace(/[^a-zA-Z0-9-]+/g, "-");
+      const variantSuffix = activeIds.length > 1 ? `-${variantId}` : "";
       return {
         ...group,
+        id: `${group.id}${variantSuffix}`,
+        title: activeIds.length > 1 ? `${group.title} · ${variantName}` : group.title,
         banners: generated.map((item) => ({
           ...item,
-          id: `${group.id}-${item.id}`,
-          fileBase: priceSets ? `${group.id}-${item.fileBase}` : item.fileBase,
+          id: `${group.id}${variantSuffix}-${item.id}`,
+          fileBase: `${priceSets ? `${group.id}-` : ""}${activeIds.length > 1 ? `${variantId}-` : ""}${item.fileBase}`,
         })),
       };
-    });
-  }, [priceSets, products, themeId, themeOverrides, heroMode, hero, heroImage, heroTextSide, includeSection, sections]);
+    }));
+  }, [priceSets, products, selectedTemplateIds, customTemplates, themeId, themeOverrides, heroMode, hero, heroImage, heroTextSide, includeSection, sections]);
   const banners = useMemo(() => bannerGroups.flatMap((group) => group.banners), [bannerGroups]);
 
   const exportSvg = useCallback((item: BannerSpec) => {
@@ -1105,45 +1217,93 @@ export function BannerStudio() {
           <div className="grid gap-5 px-5 py-4 lg:grid-cols-2">
             <div>
               <div className="mb-2 text-xs font-medium text-slate-600">Theme</div>
+              <p className="mb-2 text-[11px] text-slate-500">Select one or more styles. Every selected style creates its own complete banner set for comparison.</p>
               <div className="grid grid-cols-2 gap-2">
-                {THEMES.map((t) => (
-                  <button
+                {THEMES.map((t) => {
+                  const selected = selectedTemplateIds.includes(t.id);
+                  return <button
                     key={t.id}
                     type="button"
-                    onClick={() => { setThemeId(t.id); setThemeOverrides({}); }}
-                    className={`flex items-center gap-2.5 rounded-lg border px-3 py-2 text-left text-sm transition ${
-                      themeId === t.id
-                        ? "border-brand-500 bg-brand-50 ring-1 ring-brand-200"
-                        : "border-slate-200 hover:border-slate-300"
-                    }`}
+                    aria-pressed={selected}
+                    onClick={() => {
+                      if (selected) {
+                        if (selectedTemplateIds.length === 1) return;
+                        const remaining = selectedTemplateIds.filter((id) => id !== t.id);
+                        setSelectedTemplateIds(remaining);
+                        if (activeTemplateId === t.id) {
+                          const remainingTemplate = customTemplates.find((item) => item.id === remaining[0]);
+                          setThemeId(remainingTemplate?.baseThemeId ?? remaining[0] ?? themeId);
+                        }
+                      } else {
+                        setThemeId(t.id);
+                        setThemeOverrides({});
+                        setSelectedTemplateIds((current) => [t.id, ...current]);
+                      }
+                    }}
+                    className={`flex items-center gap-2.5 rounded-lg border px-3 py-2 text-left text-sm transition ${selected ? "border-brand-500 bg-brand-50 ring-1 ring-brand-200" : "border-slate-200 hover:border-slate-300"}`}
                   >
+                    <input type="checkbox" checked={selected} readOnly className="h-4 w-4 accent-brand-600" />
                     <span className={`h-7 w-7 shrink-0 rounded-md bg-gradient-to-br ${t.swatch} ring-1 ring-black/10`} />
                     <span className="font-medium text-slate-800">{t.name}</span>
-                  </button>
-                ))}
+                  </button>;
+                })}
+                {customTemplates.map((template) => {
+                  const selected = selectedTemplateIds.includes(template.id);
+                  return <div key={template.id} className={`rounded-lg border p-2 ${selected ? "border-brand-500 bg-brand-50 ring-1 ring-brand-200" : "border-slate-200"}`}>
+                    <button type="button" aria-pressed={selected} onClick={() => {
+                      if (selected) {
+                        if (selectedTemplateIds.length === 1) return;
+                        const remaining = selectedTemplateIds.filter((id) => id !== template.id);
+                        setSelectedTemplateIds(remaining);
+                        if (activeTemplateId === template.id) {
+                          const nextCustom = customTemplates.find((item) => item.id === remaining[0]);
+                          setThemeId(nextCustom?.baseThemeId ?? remaining[0] ?? template.baseThemeId);
+                        }
+                      } else {
+                        setSelectedTemplateIds((current) => [template.id, ...current]);
+                        setThemeId(template.baseThemeId);
+                      }
+                    }} className="flex w-full items-center gap-2 text-left text-sm">
+                      <input type="checkbox" checked={selected} readOnly className="h-4 w-4 accent-brand-600" />
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img src={template.designImage} alt="" className="h-8 w-10 shrink-0 rounded-md object-cover ring-1 ring-black/10" />
+                      <span className="min-w-0 flex-1 truncate font-medium text-slate-800">{template.name}</span>
+                    </button>
+                    <label className="mt-2 block text-[10px] text-slate-500">Template name<input aria-label={`Rename ${template.name}`} value={template.name} onChange={(event) => setCustomTemplates((current) => current.map((item) => item.id === template.id ? { ...item, name: event.target.value.slice(0, 40) } : item))} className="mt-1 w-full rounded-md border border-slate-200 bg-white px-2 py-1 text-xs text-slate-700" /></label>
+                    <div className="mt-2 flex items-center justify-between gap-2 border-t border-slate-200 pt-2">
+                      <label className="cursor-pointer text-[10px] font-medium text-brand-700 hover:text-brand-900">Replace image<input type="file" accept="image/*" className="hidden" onChange={async (event) => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ""; if (!file) return; try { const designImage = await prepareCustomTemplateImage(file); setCustomTemplates((current) => current.map((item) => item.id === template.id ? { ...item, designImage } : item)); flash("Template design image updated."); } catch (error) { flash(error instanceof Error ? error.message : "Could not replace template image."); } }} /></label>
+                      <button type="button" onClick={() => { const remaining = selectedTemplateIds.filter((id) => id !== template.id); const nextId = remaining[0] ?? THEMES[0].id; const nextCustom = customTemplates.find((item) => item.id === nextId); setThemeId(nextCustom?.baseThemeId ?? nextId); setCustomTemplates((current) => current.filter((item) => item.id !== template.id)); setSelectedTemplateIds(remaining.length ? remaining : [THEMES[0].id]); flash(`Deleted template “${template.name}”.`); }} className="text-[10px] font-medium text-rose-600 hover:text-rose-800">Delete</button>
+                    </div>
+                  </div>;
+                })}
               </div>
+              <div className="mt-2 flex flex-wrap items-center gap-3">
+                <label className="cursor-pointer rounded-lg border border-dashed border-brand-300 px-3 py-2 text-xs font-medium text-brand-700 hover:bg-brand-50">＋ Upload design as template<input type="file" accept="image/*" className="hidden" onChange={(event) => { void addCustomTemplate(event.currentTarget.files?.[0] ?? null); event.currentTarget.value = ""; }} /></label>
+                <span className="text-[10px] text-slate-400">Custom templates are saved in this browser ({customTemplates.length}/{MAX_CUSTOM_TEMPLATES}).</span>
+              </div>
+              <p className="mt-2 text-[10px] leading-relaxed text-slate-500">An uploaded design becomes the shared hero background. Headline, sub-headline, CTA, palette, fonts, and product banners remain editable; any text already baked into the uploaded image stays part of that image and can be changed by replacing it.</p>
 
               <div className="mt-4 rounded-xl border border-slate-200 p-3">
                 <div className="mb-3 flex items-center justify-between gap-2">
                   <div><h3 className="text-xs font-semibold text-slate-800">Custom palette & typography</h3><p className="mt-0.5 text-[11px] text-slate-500">Adjust colors and fonts; changes update every banner preview.</p></div>
-                  <button type="button" onClick={() => setThemeOverrides({})} className="text-xs font-medium text-brand-700 hover:text-brand-900">Reset</button>
+                  <button type="button" onClick={() => { if (activeCustomTemplate) setCustomTemplates((current) => current.map((item) => item.id === activeCustomTemplate.id ? { ...item, themeOverrides: {} } : item)); else setThemeOverrides({}); }} className="text-xs font-medium text-brand-700 hover:text-brand-900">Reset</button>
                 </div>
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                   {([
-                    { key: "background", label: "Product panel", value: themeOverrides.background ?? baseTheme.background },
-                    { key: "heroBackground", label: "Hero background", value: themeOverrides.heroBackground ?? baseTheme.heroBackground },
-                    { key: "primary", label: "Accent / badge", value: themeOverrides.primary ?? baseTheme.primary },
-                    { key: "text", label: "Text", value: themeOverrides.text ?? baseTheme.text },
+                    { key: "background", label: "Product panel", value: activeThemeOverrides.background ?? baseTheme.background },
+                    { key: "heroBackground", label: "Hero background", value: activeThemeOverrides.heroBackground ?? baseTheme.heroBackground },
+                    { key: "primary", label: "Accent / badge", value: activeThemeOverrides.primary ?? baseTheme.primary },
+                    { key: "text", label: "Text", value: activeThemeOverrides.text ?? baseTheme.text },
                   ] as const).map((color) => (
                     <label key={color.key} className="flex items-center gap-2 rounded-lg border border-slate-100 px-2 py-1.5 text-[11px] text-slate-600">
-                      <input type="color" value={color.value} onChange={(event) => setThemeOverrides((current) => ({ ...current, [color.key]: event.target.value }))} className="h-7 w-8 cursor-pointer rounded border-0 bg-transparent p-0" />
+                      <input type="color" value={color.value} onChange={(event) => updateActiveTemplateOverrides({ [color.key]: event.target.value })} className="h-7 w-8 cursor-pointer rounded border-0 bg-transparent p-0" />
                       <span>{color.label}</span>
                     </label>
                   ))}
                 </div>
                 <div className="mt-3 grid gap-3 sm:grid-cols-2">
-                  <label className="block"><span className="mb-1 block text-[11px] font-medium text-slate-600">Headline font</span><select value={themeOverrides.headlineFont ?? baseTheme.headlineFont} onChange={(event) => setThemeOverrides((current) => ({ ...current, headlineFont: event.target.value }))} className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs">{FONT_OPTIONS.map((font) => <option key={font.name} value={font.value}>{font.name}</option>)}</select></label>
-                  <label className="block"><span className="mb-1 block text-[11px] font-medium text-slate-600">Product / body font</span><select value={themeOverrides.bodyFont ?? baseTheme.bodyFont} onChange={(event) => setThemeOverrides((current) => ({ ...current, bodyFont: event.target.value }))} className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs">{FONT_OPTIONS.map((font) => <option key={font.name} value={font.value}>{font.name}</option>)}</select></label>
+                  <label className="block"><span className="mb-1 block text-[11px] font-medium text-slate-600">Headline font</span><select value={activeThemeOverrides.headlineFont ?? baseTheme.headlineFont} onChange={(event) => updateActiveTemplateOverrides({ headlineFont: event.target.value })} className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs">{FONT_OPTIONS.map((font) => <option key={font.name} value={font.value}>{font.name}</option>)}</select></label>
+                  <label className="block"><span className="mb-1 block text-[11px] font-medium text-slate-600">Product / body font</span><select value={activeThemeOverrides.bodyFont ?? baseTheme.bodyFont} onChange={(event) => updateActiveTemplateOverrides({ bodyFont: event.target.value })} className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs">{FONT_OPTIONS.map((font) => <option key={font.name} value={font.value}>{font.name}</option>)}</select></label>
                 </div>
                 <p className="mt-2 text-[10px] text-slate-400">Font choice applies to editable SVG and raster exports, using fonts installed on the viewing system.</p>
               </div>
