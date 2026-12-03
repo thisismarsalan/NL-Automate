@@ -212,6 +212,26 @@ export function BannerStudio() {
   }, []);
 
   useEffect(() => {
+    if (auth?.user.id) return;
+    const timeoutId = window.setTimeout(() => {
+      try {
+        const raw = localStorage.getItem(CUSTOM_TEMPLATES_STORAGE_KEY);
+        const saved = raw ? JSON.parse(raw) as CustomBannerTemplate[] : [];
+        const templates = Array.isArray(saved)
+          ? saved.filter((item) => item && typeof item.id === "string" && typeof item.name === "string" && typeof item.designImage === "string" && THEMES.some((preset) => preset.id === item.baseThemeId)).slice(0, MAX_CUSTOM_TEMPLATES)
+          : [];
+        setCustomTemplates(templates);
+      } catch {
+        setCustomTemplates([]);
+        setNotice("Saved browser templates could not be read; you can still create new templates.");
+      } finally {
+        setCustomTemplatesReady(true);
+      }
+    }, 0);
+    return () => window.clearTimeout(timeoutId);
+  }, [auth?.user.id]);
+
+  useEffect(() => {
     if (!supabase || !auth?.user.id) return;
     let cancelled = false;
     let loadSucceeded = false;
@@ -290,6 +310,18 @@ export function BannerStudio() {
     }, 500);
     return () => window.clearTimeout(timeoutId);
   }, [customTemplates, customTemplatesReady, supabase, auth?.user.id]);
+
+  useEffect(() => {
+    if (!customTemplatesReady || auth?.user.id) return;
+    const timeoutId = window.setTimeout(() => {
+      try {
+        localStorage.setItem(CUSTOM_TEMPLATES_STORAGE_KEY, JSON.stringify(customTemplates));
+      } catch {
+        setNotice("Browser storage is full; custom template changes could not be saved.");
+      }
+    }, 300);
+    return () => window.clearTimeout(timeoutId);
+  }, [customTemplates, customTemplatesReady, auth?.user.id]);
 
   const updateActiveTemplateOverrides = useCallback((patch: BannerThemeOverrides) => {
     if (activeCustomTemplate) {
