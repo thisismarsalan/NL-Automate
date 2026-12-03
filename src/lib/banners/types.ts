@@ -9,6 +9,8 @@ export interface Product {
   inBody: boolean;
   /** Include in the hero collage. */
   inHero: boolean;
+  /** Optional individual body-banner image position. */
+  bodyImageSide?: "left" | "right";
   /** Where this row came from — "high"/"low" when loaded from a campaign sheet. */
   source?: "high" | "low" | "manual";
   /** Shown under the name when a link could not be resolved. */
@@ -32,6 +34,7 @@ export interface CampaignIssue {
 }
 
 export type HeroTextSide = "left" | "right";
+export type BodyImageSide = "left" | "right" | "alternate";
 
 export interface ResolvedProduct {
   url: string;
@@ -57,7 +60,9 @@ export interface BannerTheme {
   border: string;
   /** "bordered" = TCS signature card, "plain" = Blush half-panel. */
   cardStyle: "bordered" | "plain";
-  textAlign: "center" | "left";
+  textAlign: "center" | "left" | "right";
+  /** Which side the product image sits on in body banners. */
+  bodyImageSide: BodyImageSide;
   /** Serif used for headlines. */
   headlineFont: string;
   /** Sans used for product names / badges. */
@@ -69,7 +74,7 @@ export interface BannerTheme {
   swatch: string;
 }
 
-export type BannerThemeOverrides = Partial<Pick<BannerTheme, "background" | "heroBackground" | "primary" | "text" | "headlineFont" | "bodyFont">>;
+export type BannerThemeOverrides = Partial<Pick<BannerTheme, "background" | "heroBackground" | "primary" | "text" | "headlineFont" | "bodyFont" | "cardStyle" | "textAlign" | "bodyImageSide">>;
 
 export type HeroMode = "collage" | "photo";
 

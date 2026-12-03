@@ -73,7 +73,7 @@ function priceBadge(
   theme: BannerTheme,
   cx: number,
   y: number
-): { svg: string; height: number } {
+): { svg: string; height: number; width: number } {
   const label = price && /^\d/.test(price.trim()) ? `$${price.trim()}` : price.trim();
   const fontSize = 30;
   const padX = 44;
@@ -82,6 +82,7 @@ function priceBadge(
 
   return {
     height,
+    width,
     svg: `<g>
   <rect x="${cx - width / 2}" y="${y}" width="${width}" height="${height}" rx="3" fill="${theme.primary}"/>
   <text x="${cx}" y="${y + height / 2 + fontSize * 0.35}" text-anchor="middle" font-family="${theme.bodyFont}" font-size="${fontSize}" font-weight="700" fill="${theme.onPrimary}">${escapeXml(label)}</text>
@@ -102,7 +103,10 @@ export function bodyBannerSvg(
   const panelW = BODY_WIDTH / 2;
   const imageX = imageLeft ? 0 : BODY_WIDTH / 2;
   const centered = theme.textAlign === "center";
+  const rightAligned = theme.textAlign === "right";
   const cx = panelX + panelW / 2;
+  const textX = centered ? cx : rightAligned ? panelX + panelW - 130 : panelX + 130;
+  const anchor = centered ? "middle" : rightAligned ? "end" : "start";
 
   const parts: string[] = [];
 
@@ -126,7 +130,7 @@ export function bodyBannerSvg(
   const lines = wrapText(product.name, innerW, nameSize);
   const lineHeight = nameSize * 1.28;
   const blockH = lines.length * lineHeight;
-  const badge = priceBadge(product.price, theme, centered ? cx : panelX + 110, 0);
+  const badge = priceBadge(product.price, theme, textX, 0);
 
   const totalH = blockH + 34 + badge.height;
   const startY = (BODY_HEIGHT - totalH) / 2 + nameSize * 0.85;
@@ -136,9 +140,6 @@ export function bodyBannerSvg(
       `<rect x="${panelX + 110}" y="${(BODY_HEIGHT - 470) / 2}" width="${panelW - 220}" height="470" fill="none" stroke="${theme.border}" stroke-width="2"/>`
     );
   }
-
-  const textX = centered ? cx : panelX + 110;
-  const anchor = centered ? "middle" : "start";
 
   parts.push(
     `<text font-family="${theme.bodyFont}" font-size="${nameSize}" font-weight="500" fill="${theme.text}" text-anchor="${anchor}">`
@@ -150,7 +151,7 @@ export function bodyBannerSvg(
   });
   parts.push(`</text>`);
 
-  const badgeCx = centered ? cx : panelX + 110 + 56;
+  const badgeCx = centered ? cx : rightAligned ? textX - badge.width / 2 : textX + badge.width / 2;
   parts.push(priceBadge(product.price, theme, badgeCx, startY + blockH + 6).svg);
 
   return doc(BODY_WIDTH, BODY_HEIGHT, "", parts.join("\n"));
