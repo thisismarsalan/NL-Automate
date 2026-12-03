@@ -38,9 +38,17 @@ export function SupabaseGate({ children }: { children: ReactNode }) {
       if (!mounted) return;
       // Do not let a delayed INITIAL_SESSION (often null) overwrite a newer sign-in event.
       if (event === "INITIAL_SESSION" && authStateCommittedRef.current) return;
-      authStateCommittedRef.current = true;
+      // A real sign-in / refresh event always carries a session. Ignore unexpected
+      // null payloads instead of treating unrelated auth notifications as logout;
+      // only initial hydration and the explicit SIGNED_OUT event clear the user.
+      if (session?.user) {
+        authStateCommittedRef.current = true;
+        setUser(session.user);
+      } else if (event === "INITIAL_SESSION" || event === "SIGNED_OUT") {
+        authStateCommittedRef.current = true;
+        setUser(null);
+      }
       window.clearTimeout(readyFallback);
-      setUser(session?.user ?? null);
       setAuthReady(true);
     });
     return () => {
