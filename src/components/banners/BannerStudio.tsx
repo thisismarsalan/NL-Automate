@@ -197,6 +197,7 @@ export function BannerStudio() {
   const [sectionsText, setSectionsText] = useState(DEFAULT_SECTION.text);
 
   const [busy, setBusy] = useState<string | null>(null);
+  const [folderExportFormat, setFolderExportFormat] = useState<"svg" | "png">("png");
   const [notice, setNotice] = useState<string | null>(null);
 
   const activeTemplateId = selectedTemplateIds[0] ?? themeId;
@@ -914,6 +915,38 @@ export function BannerStudio() {
     [banners, flash]
   );
 
+  const exportPriceSetFolders = useCallback(async (format: "svg" | "png") => {
+    if (!priceSets?.length || !bannerGroups.length) return;
+    setBusy("folders");
+    try {
+      const entries = [];
+      for (const group of bannerGroups) {
+        const priceSet = priceSets.find((set) => group.id === set.id || group.id.startsWith(`${set.id}-`));
+        const folderName = (priceSet?.title ?? group.title).replace(/[<>:"/\\|?*]/g, "-").replace(/[. ]+$/g, "");
+        for (const item of group.banners) {
+          if (format === "svg") {
+            entries.push({
+              name: `${folderName}/${item.fileBase}.svg`,
+              blob: new Blob([item.svg], { type: "image/svg+xml;charset=utf-8" }),
+            });
+          } else {
+            const inlined = await inlineSvgAssets(item.svg);
+            entries.push({
+              name: `${folderName}/${item.fileBase}.png`,
+              blob: await svgToPngBlob(inlined, item.width, item.height),
+            });
+          }
+        }
+      }
+      downloadBlob(await buildZip(entries), `nl-automate-four-price-sets-${format}.zip`);
+      flash(`Downloaded ${entries.length} ${format.toUpperCase()} banners in ${priceSets.length} category folders.`);
+    } catch (error) {
+      flash(error instanceof Error ? error.message : "Could not create the four-category ZIP.");
+    } finally {
+      setBusy(null);
+    }
+  }, [bannerGroups, flash, priceSets]);
+
   const loadSample = () => {
     clearUploadedFile();
     setProducts(SAMPLE_PRODUCTS);
@@ -947,6 +980,29 @@ export function BannerStudio() {
           >
             All PNG (.zip)
           </Button>
+          {priceSets ? (
+            <div className="flex items-center gap-1.5 rounded-lg border border-brand-200 bg-brand-50 p-1">
+              <label className="sr-only" htmlFor="price-set-folder-format">Category folder image format</label>
+              <select
+                id="price-set-folder-format"
+                value={folderExportFormat}
+                onChange={(event) => setFolderExportFormat(event.target.value as "svg" | "png")}
+                disabled={busy !== null}
+                className="rounded-md border-0 bg-transparent px-2 py-1.5 text-sm text-brand-900 outline-none focus:ring-2 focus:ring-brand-400"
+              >
+                <option value="png">PNG</option>
+                <option value="svg">SVG</option>
+              </select>
+              <Button
+                variant="secondary"
+                onClick={() => void exportPriceSetFolders(folderExportFormat)}
+                disabled={banners.length === 0 || busy !== null}
+                title="Download all four price groups in separate named folders inside one ZIP"
+              >
+                {busy === "folders" ? "Packing folders…" : "4 folders (.zip)"}
+              </Button>
+            </div>
+          ) : null}
         </div>
       </header>
 
