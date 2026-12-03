@@ -7,7 +7,7 @@ import {
   slugify,
 } from "./svg";
 import { getTheme } from "./themes";
-import type { HeroMode, HeroTextSide, Product } from "./types";
+import type { BannerThemeOverrides, HeroMode, HeroTextSide, Product } from "./types";
 import {
   BODY_HEIGHT,
   BODY_WIDTH,
@@ -34,6 +34,7 @@ export interface BannerSpec {
 export interface BannerRequest {
   products: Product[];
   themeId: string;
+  themeOverrides?: BannerThemeOverrides;
   heroMode: HeroMode;
   hero: HeroContent;
   heroImage?: string;
@@ -50,7 +51,26 @@ export interface BannerRequest {
 const pad = (n: number) => String(n).padStart(2, "0");
 
 export function buildBannerSet(request: BannerRequest): BannerSpec[] {
-  const theme = getTheme(request.themeId);
+  const baseTheme = getTheme(request.themeId);
+  const overrides = request.themeOverrides ?? {};
+  const accent = overrides.primary ?? baseTheme.primary;
+  const luminance = (hex: string) => {
+    const value = hex.replace("#", "");
+    if (!/^[0-9a-f]{6}$/i.test(value)) return 0;
+    const channels = [0, 2, 4].map((index) => parseInt(value.slice(index, index + 2), 16) / 255).map((channel) => channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4);
+    return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
+  };
+  const hasCustomAccent = Boolean(overrides.primary);
+  const contrastingText = luminance(accent) > 0.42 ? "#172033" : "#FFFFFF";
+  const theme = {
+    ...baseTheme,
+    ...overrides,
+    primary: accent,
+    border: hasCustomAccent ? accent : baseTheme.border,
+    onPrimary: hasCustomAccent ? contrastingText : baseTheme.onPrimary,
+    ctaFill: hasCustomAccent ? accent : baseTheme.ctaFill,
+    ctaText: hasCustomAccent ? contrastingText : baseTheme.ctaText,
+  };
   const body = request.products.filter((p) => p && p.inBody);
   const heroProducts = request.products.filter((p) => p && p.inHero);
   const sections = (request.sections ?? [])

@@ -44,7 +44,7 @@ Supported file types: `.xlsx`, `.xls`, `.xlsm`, `.csv`, `.tsv`, `.ods`. Files ar
 | Product/body | 1600 × 729 | Split layout with product image, name, and price; image side alternates |
 | Section header | 1600 × 729 | Optional visual divider between product groups; off by default |
 
-Choose a preset theme and adjust the hero copy/text side and section settings before exporting. Export individual SVG/PNG files or a ZIP of all banners. SVG is useful for importing into design tools because text and image elements remain editable. PNG export rasterizes at the exact banner dimensions.
+Choose from the preset banner styles (including signature, bloom, luxe, minimal, lavender, ocean, and citrus), then customize product-panel, hero-background, accent, and text colors plus separate headline/body fonts. Custom palette and typography are applied consistently to every banner in the set. Export individual SVG/PNG files or a ZIP of all banners. SVG is useful for importing into design tools because text and image elements remain editable. PNG export rasterizes at the exact banner dimensions.
 
 Banner Studio also accepts a link-enabled Newsletter Automation PDF. It reads its product names, image/product links, USD/PKR prices, and High/Low sections, then builds four separate banner sets: High USD, High PKR, Low USD, and Low PKR. Set-specific hero titles and filenames keep the four exports distinct; use the ZIP export to download all sets together. Scanned PDFs without selectable text and embedded product links are not supported.
 
