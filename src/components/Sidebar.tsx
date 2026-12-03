@@ -62,7 +62,7 @@ export function Sidebar() {
           <div className="mt-1 text-xs text-slate-600">
             Next.js 16 · Tailwind v4
           </div>
-          <div className="text-xs text-slate-500">No database attached yet</div>
+          <div className="text-xs text-slate-500">Direct access · browser storage</div>
         </div>
       </div>
     </aside>

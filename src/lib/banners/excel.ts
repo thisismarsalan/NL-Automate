@@ -32,7 +32,11 @@ export function isSupportedSpreadsheet(name: string): boolean {
 export async function parseSpreadsheet(
   file: File
 ): Promise<ParsedSheet> {
-  const XLSX = await import("xlsx");
+  if (file.size > 25 * 1024 * 1024) {
+    throw new Error("Excel/CSV files must be 25 MB or smaller.");
+  }
+
+  const XLSX = await import("@e965/xlsx");
 
   const buffer = await file.arrayBuffer();
   const workbook = XLSX.read(buffer, { type: "array", cellDates: false });
@@ -43,31 +47,47 @@ export async function parseSpreadsheet(
   }
 
   const sheet = workbook.Sheets[sheetName];
-  const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, {
+  const range = sheet["!ref"] ? XLSX.utils.decode_range(sheet["!ref"] as string) : null;
+  if (range) {
+    const rowCount = range.e.r - range.s.r + 1;
+    const columnCount = range.e.c - range.s.c + 1;
+    if (rowCount * columnCount > 250_000) {
+      throw new Error("This worksheet is too large to process safely (maximum 250,000 cells).");
+    }
+  }
+  const matrix = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
+    header: 1,
     defval: "",
     raw: false,
-  }) as Array<Record<string, unknown>>;
-  const range = sheet["!ref"] ? XLSX.utils.decode_range(sheet["!ref"] as string) : null;
+  });
+  const headerValues = (matrix[0] ?? []).map((value) => String(value ?? "").trim());
+  const headerCounts = new Map<string, number>();
+  const headers = headerValues.map((header) => {
+    if (!header) return "";
+    const count = headerCounts.get(header) ?? 0;
+    headerCounts.set(header, count + 1);
+    return count ? `${header}_${count}` : header;
+  });
   const firstDataRow = range ? range.s.r + 1 : 1;
   const firstColumn = range?.s.c ?? 0;
 
-  const normalised: RawRow[] = rows.map((row, rowIndex) => {
+  const normalised: RawRow[] = matrix.slice(1).map((values, rowIndex) => {
     const out: RawRow = {};
-    const entries = Object.entries(row);
-    for (const [columnIndex, [key, value]] of entries.entries()) {
+    headers.forEach((header, columnIndex) => {
+      if (!header) return;
       const address = XLSX.utils.encode_cell({ r: firstDataRow + rowIndex, c: firstColumn + columnIndex });
       const cell = sheet[address] as { l?: { Target?: string } } | undefined;
       // Excel cells often display friendly text while storing the actual
-      // product URL as a hyperlink target. Prefer that URL when present.
+      // product URL as a hyperlink target. Use the true column address so
+      // empty cells earlier in a row cannot shift hyperlink lookup.
+      const value = values[columnIndex];
       const resolvedValue = cell?.l?.Target || value;
-      out[key.trim()] = resolvedValue === null || resolvedValue === undefined ? "" : String(resolvedValue).trim();
-    }
+      out[header] = resolvedValue === null || resolvedValue === undefined ? "" : String(resolvedValue).trim();
+    });
     return out;
   });
 
-  const headers = Object.keys(normalised[0] ?? {});
-
-  return { rows: normalised, headers, sheetName };
+  return { rows: normalised, headers: headers.filter(Boolean), sheetName };
 }
 
 /* ------------------------------------------------------------------ */

@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import * as XLSX from "xlsx";
+import * as XLSX from "@e965/xlsx";
 
 import { Badge, Button, Card, CardHeader, Input, PageHeader } from "@/components/ui";
 import { useSupabaseAuth } from "@/components/auth/SupabaseGate";
@@ -775,7 +775,7 @@ export function NewsletterAutomation() {
         ) : null}
 
         <Card>
-          <CardHeader title={`Newsletter history · ${history.length}`} description="History is saved only in this browser. Deleting history does not reset the no-repeat product list." action={history.length ? <Button variant="danger" onClick={clearHistory}>Clear history</Button> : undefined} />
+          <CardHeader title={`Newsletter history · ${history.length}`} description="History is saved in this browser only. Deleting history does not reset the no-repeat product list." action={history.length ? <Button variant="danger" onClick={clearHistory}>Clear history</Button> : undefined} />
           {history.length ? <div className="divide-y divide-slate-100">{history.map((entry) => <div key={entry.id} className="flex flex-wrap items-center justify-between gap-3 px-5 py-3"><div><div className="text-sm font-medium text-slate-800">{entry.newsletterDate} · {entry.theme || "Unthemed campaign"}</div><div className="mt-0.5 text-xs text-slate-500">{entry.high.length} high · {entry.low.length} low · ${entry.thresholdUsd} threshold · {new Date(entry.createdAt).toLocaleString()}</div><div className="mt-0.5 text-[11px] text-slate-400">{entry.exportName}</div></div><div className="flex gap-2"><Button variant="secondary" onClick={() => void downloadHistoryEntry(entry)}>Download again · {(entry.exportFormat ?? "xlsx").toUpperCase()}</Button><Button variant="danger" onClick={() => deleteHistoryEntry(entry.id)}>Delete</Button></div></div>)}</div> : <p className="px-5 py-5 text-sm text-slate-500">No saved newsletters in history. New generations are still tracked separately to prevent repeats.</p>}
         </Card>
       </div>

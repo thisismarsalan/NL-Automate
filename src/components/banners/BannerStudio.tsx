@@ -212,6 +212,26 @@ export function BannerStudio() {
   }, []);
 
   useEffect(() => {
+    if (auth?.user.id) return;
+    const timeoutId = window.setTimeout(() => {
+      try {
+        const raw = localStorage.getItem(CUSTOM_TEMPLATES_STORAGE_KEY);
+        const saved = raw ? JSON.parse(raw) as CustomBannerTemplate[] : [];
+        const templates = Array.isArray(saved)
+          ? saved.filter((item) => item && typeof item.id === "string" && typeof item.name === "string" && typeof item.designImage === "string" && THEMES.some((preset) => preset.id === item.baseThemeId)).slice(0, MAX_CUSTOM_TEMPLATES)
+          : [];
+        setCustomTemplates(templates);
+      } catch {
+        setCustomTemplates([]);
+        setNotice("Saved browser templates could not be read; you can still create new templates.");
+      } finally {
+        setCustomTemplatesReady(true);
+      }
+    }, 0);
+    return () => window.clearTimeout(timeoutId);
+  }, [auth?.user.id]);
+
+  useEffect(() => {
     if (!supabase || !auth?.user.id) return;
     let cancelled = false;
     let loadSucceeded = false;
@@ -291,6 +311,18 @@ export function BannerStudio() {
     return () => window.clearTimeout(timeoutId);
   }, [customTemplates, customTemplatesReady, supabase, auth?.user.id]);
 
+  useEffect(() => {
+    if (!customTemplatesReady || auth?.user.id) return;
+    const timeoutId = window.setTimeout(() => {
+      try {
+        localStorage.setItem(CUSTOM_TEMPLATES_STORAGE_KEY, JSON.stringify(customTemplates));
+      } catch {
+        setNotice("Browser storage is full; custom template changes could not be saved.");
+      }
+    }, 300);
+    return () => window.clearTimeout(timeoutId);
+  }, [customTemplates, customTemplatesReady, auth?.user.id]);
+
   const updateActiveTemplateOverrides = useCallback((patch: BannerThemeOverrides) => {
     if (activeCustomTemplate) {
       setCustomTemplates((current) => current.map((template) => template.id === activeCustomTemplate.id
@@ -345,10 +377,29 @@ export function BannerStudio() {
     setResolveSummary(null);
   }, []);
 
+  const clearUploadedFile = useCallback(() => {
+    setSheet(null);
+    setHeaders([]);
+    setRows([]);
+    setMap({ name: "", price: "", image: "", link: "" });
+    setCampaignMap(EMPTY_CAMPAIGN_MAP);
+    setMode("products");
+    setProducts([]);
+    setPriceSets(null);
+    setPricePdfName(null);
+    setParseError(null);
+    setHeroImage("");
+    setHeroReferences([]);
+    setHeroMode("collage");
+    setResolveSummary(null);
+    resetIssue();
+    if (fileRef.current) fileRef.current.value = "";
+  }, [resetIssue]);
+
   const onFile = useCallback(
     async (file: File | undefined | null) => {
       if (!file) return;
-      setParseError(null);
+      clearUploadedFile();
 
       if (file.name.toLowerCase().endsWith(".pdf")) {
         setResolving(true);
@@ -360,6 +411,7 @@ export function BannerStudio() {
             { id: "low-usd", title: "3 · Low Price · USD", products: parsed.lowUsd },
             { id: "low-pkr", title: "4 · Low Price · PKR", products: parsed.lowPkr },
           ];
+          setParseError(null);
           setPriceSets(sets);
           setPricePdfName(file.name);
           setSheet(null);
@@ -412,7 +464,7 @@ export function BannerStudio() {
         );
       }
     },
-    [flash, resetIssue]
+    [clearUploadedFile, flash, resetIssue]
   );
 
   const applyMapping = useCallback(async () => {
@@ -863,18 +915,8 @@ export function BannerStudio() {
   );
 
   const loadSample = () => {
+    clearUploadedFile();
     setProducts(SAMPLE_PRODUCTS);
-    setPriceSets(null);
-    setPricePdfName(null);
-    setSheet(null);
-    setRows([]);
-    setHeaders([]);
-    setParseError(null);
-    setHeroImage("");
-    setHeroReferences([]);
-    setHeroMode("collage");
-    setResolveSummary(null);
-    resetIssue();
     flash("Loaded 4 sample products");
   };
 
@@ -912,7 +954,7 @@ export function BannerStudio() {
       <Card>
         <CardHeader
           title="1 · Upload your sheet or newsletter PDF"
-          description="Upload a campaign plan/product sheet, or a link-enabled Newsletter Automation PDF to build High USD, High PKR, Low USD, and Low PKR banner sets. Files are parsed in your browser."
+          description="Upload a campaign plan/product sheet, or a link-enabled Newsletter Automation PDF to build High USD, High PKR, Low USD, and Low PKR banner sets. Spreadsheets are parsed in your browser (up to 25 MB and 250,000 worksheet cells); the file is not uploaded."
         />
         <div className="px-5 py-4">
           <div
@@ -936,7 +978,11 @@ export function BannerStudio() {
               type="file"
               accept=".pdf,.xlsx,.xls,.xlsm,.csv,.tsv,.ods"
               className="hidden"
-              onChange={(e) => void onFile(e.target.files?.[0])}
+              onChange={(e) => {
+                const file = e.currentTarget.files?.[0];
+                e.currentTarget.value = "";
+                void onFile(file);
+              }}
             />
           </div>
 
@@ -965,13 +1011,7 @@ export function BannerStudio() {
               <button
                 type="button"
                 className="font-medium text-brand-600 hover:text-brand-700"
-                onClick={() => {
-                  setSheet(null);
-                  setRows([]);
-                  setHeaders([]);
-                  setProducts([]);
-                  resetIssue();
-                }}
+                onClick={clearUploadedFile}
               >
                 Remove file
               </button>
@@ -980,7 +1020,7 @@ export function BannerStudio() {
           {priceSets ? (
             <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-slate-600">
               <Badge tone="green">{pricePdfName ?? "Newsletter PDF"} · 4 price sets · {priceSets.reduce((total, set) => total + set.products.length, 0)} products</Badge>
-              <button type="button" className="font-medium text-brand-600 hover:text-brand-700" onClick={() => { setPriceSets(null); setPricePdfName(null); setProducts([]); setHeroImage(""); setHeroReferences([]); if (fileRef.current) fileRef.current.value = ""; }}>Remove PDF</button>
+              <button type="button" className="font-medium text-brand-600 hover:text-brand-700" onClick={clearUploadedFile}>Remove PDF</button>
             </div>
           ) : null}
         </div>
