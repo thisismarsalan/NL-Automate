@@ -37,6 +37,8 @@ import {
   svgToPngBlob,
 } from "@/lib/banners/export";
 import { Badge, Button, Card, CardHeader } from "@/components/ui";
+import { useSupabaseAuth } from "@/components/auth/SupabaseGate";
+import { getSupabaseClient } from "@/lib/supabase/client";
 
 const EMPTY_CAMPAIGN_MAP: CampaignColumnMap = {
   date: "",
@@ -152,6 +154,8 @@ function shortLink(url: string): string {
 }
 
 export function BannerStudio() {
+  const auth = useSupabaseAuth();
+  const supabase = useMemo(() => getSupabaseClient(), []);
   const fileRef = useRef<HTMLInputElement>(null);
   const heroFileRef = useRef<HTMLInputElement>(null);
   const heroReferencesFileRef = useRef<HTMLInputElement>(null);
@@ -208,32 +212,84 @@ export function BannerStudio() {
   }, []);
 
   useEffect(() => {
-    let templates: CustomBannerTemplate[] = [];
-    let loadError = false;
-    try {
-      const stored = localStorage.getItem(CUSTOM_TEMPLATES_STORAGE_KEY);
-      if (stored) {
-        const parsed = JSON.parse(stored) as CustomBannerTemplate[];
-        if (Array.isArray(parsed)) templates = parsed.filter((item) => item && typeof item.id === "string" && typeof item.name === "string" && typeof item.designImage === "string" && THEMES.some((preset) => preset.id === item.baseThemeId)).slice(0, MAX_CUSTOM_TEMPLATES);
+    if (!supabase || !auth?.user.id) return;
+    let cancelled = false;
+    let loadSucceeded = false;
+    const loadTemplates = async () => {
+      try {
+        const { data, error } = await supabase.from("banner_templates")
+          .select("id,name,base_theme_id,theme_overrides,design_image_data_url")
+          .eq("owner_id", auth.user.id)
+          .order("updated_at", { ascending: false });
+        if (error) throw error;
+        let templates: CustomBannerTemplate[] = (data ?? []).map((row) => ({
+          id: row.id,
+          name: row.name,
+          baseThemeId: row.base_theme_id,
+          themeOverrides: row.theme_overrides as BannerThemeOverrides,
+          designImage: row.design_image_data_url,
+        }));
+        if (!templates.length) {
+          try {
+            const raw = localStorage.getItem(CUSTOM_TEMPLATES_STORAGE_KEY);
+            const legacy = raw ? JSON.parse(raw) as CustomBannerTemplate[] : [];
+            if (Array.isArray(legacy) && legacy.length) {
+              templates = legacy.filter((item) => item && typeof item.name === "string" && typeof item.designImage === "string" && THEMES.some((preset) => preset.id === item.baseThemeId)).slice(0, MAX_CUSTOM_TEMPLATES).map((item) => ({ ...item, id: crypto.randomUUID() }));
+              const { error: migrationError } = await supabase.from("banner_templates").insert(templates.map((item) => ({
+                id: item.id,
+                owner_id: auth.user.id,
+                name: item.name || "My design",
+                base_theme_id: item.baseThemeId,
+                theme_overrides: item.themeOverrides ?? {},
+                design_image_data_url: item.designImage,
+              })));
+              if (migrationError) throw migrationError;
+              localStorage.removeItem(CUSTOM_TEMPLATES_STORAGE_KEY);
+            }
+          } catch (migrationError) {
+            if (!cancelled) setNotice(migrationError instanceof Error ? `Could not migrate local templates: ${migrationError.message}` : "Could not migrate local templates.");
+          }
+        }
+        if (!cancelled) setCustomTemplates(templates);
+        loadSucceeded = true;
+      } catch (error) {
+        if (!cancelled) setNotice(error instanceof Error ? `Could not load Supabase templates: ${error.message}` : "Could not load Supabase templates.");
+      } finally {
+        if (!cancelled && loadSucceeded) setCustomTemplatesReady(true);
       }
-    } catch {
-      loadError = true;
-    }
-    queueMicrotask(() => {
-      setCustomTemplates(templates);
-      setCustomTemplatesReady(true);
-      if (loadError) setNotice("Saved custom templates could not be loaded from this browser.");
-    });
-  }, []);
+    };
+    void loadTemplates();
+    return () => { cancelled = true; };
+  }, [supabase, auth?.user.id]);
 
   useEffect(() => {
-    if (!customTemplatesReady) return;
-    try {
-      localStorage.setItem(CUSTOM_TEMPLATES_STORAGE_KEY, JSON.stringify(customTemplates));
-    } catch {
-      queueMicrotask(() => setNotice("Browser storage is full. Delete a custom template or use a smaller design image."));
-    }
-  }, [customTemplates, customTemplatesReady]);
+    if (!customTemplatesReady || !supabase || !auth?.user.id) return;
+    const timeoutId = window.setTimeout(() => {
+      const rows = customTemplates.map((item) => ({
+        id: item.id,
+        owner_id: auth.user.id,
+        name: item.name.trim() || "My design",
+        base_theme_id: item.baseThemeId,
+        theme_overrides: item.themeOverrides,
+        design_image_data_url: item.designImage,
+      }));
+      void (async () => {
+        try {
+          if (rows.length) {
+            const { error } = await supabase.from("banner_templates").upsert(rows, { onConflict: "id" });
+            if (error) throw error;
+          }
+          let deletion = supabase.from("banner_templates").delete().eq("owner_id", auth.user.id);
+          if (rows.length) deletion = deletion.not("id", "in", `(${rows.map((row) => row.id).join(",")})`);
+          const { error: deleteError } = await deletion;
+          if (deleteError) throw deleteError;
+        } catch (error) {
+          setNotice(error instanceof Error ? `Supabase template save failed: ${error.message}` : "Supabase template save failed.");
+        }
+      })();
+    }, 500);
+    return () => window.clearTimeout(timeoutId);
+  }, [customTemplates, customTemplatesReady, supabase, auth?.user.id]);
 
   const updateActiveTemplateOverrides = useCallback((patch: BannerThemeOverrides) => {
     if (activeCustomTemplate) {
@@ -253,7 +309,7 @@ export function BannerStudio() {
     }
     try {
       const designImage = await prepareCustomTemplateImage(file);
-      const id = `custom-${crypto.randomUUID()}`;
+      const id = crypto.randomUUID();
       const name = file.name.replace(/\.[^.]+$/, "").slice(0, 40) || "My design";
       const template: CustomBannerTemplate = { id, name, baseThemeId: activeBaseThemeId, themeOverrides: { ...activeThemeOverrides }, designImage };
       setCustomTemplates((current) => [...current, template]);
@@ -1278,7 +1334,7 @@ export function BannerStudio() {
                 })}
               </div>
               <div className="mt-2 flex flex-wrap items-center gap-3">
-                <label className="cursor-pointer rounded-lg border border-dashed border-brand-300 px-3 py-2 text-xs font-medium text-brand-700 hover:bg-brand-50">＋ Upload design as template<input type="file" accept="image/*" className="hidden" onChange={(event) => { void addCustomTemplate(event.currentTarget.files?.[0] ?? null); event.currentTarget.value = ""; }} /></label>
+                <label className={`rounded-lg border border-dashed border-brand-300 px-3 py-2 text-xs font-medium text-brand-700 ${customTemplatesReady ? "cursor-pointer hover:bg-brand-50" : "cursor-wait opacity-60"}`}>{customTemplatesReady ? "＋ Upload design as template" : "Loading saved templates…"}<input type="file" accept="image/*" disabled={!customTemplatesReady} className="hidden" onChange={(event) => { void addCustomTemplate(event.currentTarget.files?.[0] ?? null); event.currentTarget.value = ""; }} /></label>
                 <span className="text-[10px] text-slate-400">Custom templates are saved in this browser ({customTemplates.length}/{MAX_CUSTOM_TEMPLATES}).</span>
               </div>
               <p className="mt-2 text-[10px] leading-relaxed text-slate-500">An uploaded design becomes the shared hero background. Headline, sub-headline, CTA, palette, fonts, and product banners remain editable; any text already baked into the uploaded image stays part of that image and can be changed by replacing it.</p>

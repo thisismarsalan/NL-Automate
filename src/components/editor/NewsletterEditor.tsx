@@ -6,6 +6,8 @@ import Link from "next/link";
 
 import { NewsletterPreview } from "@/components/NewsletterPreview";
 import { Badge, Button } from "@/components/ui";
+import { useSupabaseAuth } from "@/components/auth/SupabaseGate";
+import { getSupabaseClient } from "@/lib/supabase/client";
 import { BLOCK_DEFINITIONS, createBlock, INSPECTOR_FIELDS, nextBlockId } from "@/lib/blocks";
 import { TEMPLATES } from "@/lib/templates";
 import type { Block, BlockProps, BlockType, NewsletterMeta } from "@/lib/types";
@@ -73,6 +75,10 @@ function EditorInner({
   initialTemplateId: string | null;
   restoreDraft: boolean;
 }) {
+  const auth = useSupabaseAuth();
+  const supabase = useMemo(() => getSupabaseClient(), []);
+  const [cloudDraftReady, setCloudDraftReady] = useState(false);
+  const [cloudDraftId, setCloudDraftId] = useState<string | null>(null);
   const [blocks, setBlocks] = useState<Block[]>(() =>
     restoreDraft ? (readDraft()?.blocks ?? initialBlocks) : initialBlocks
   );
@@ -95,6 +101,60 @@ function EditorInner({
       /* storage full or unavailable — non-fatal */
     }
   }, [blocks, meta]);
+
+  useEffect(() => {
+    if (!supabase || !auth?.user.id) return;
+    let cancelled = false;
+    const loadCloudDraft = async () => {
+      try {
+        const { data, error } = await supabase.from("editor_drafts")
+          .select("id,document")
+          .eq("owner_id", auth.user.id)
+          .order("updated_at", { ascending: false })
+          .limit(1)
+          .maybeSingle();
+        if (error) throw error;
+        if (data) {
+          const document = data.document as EditorState;
+          if (Array.isArray(document?.blocks) && document.blocks.length) {
+            if (!cancelled) {
+              setCloudDraftId(data.id);
+              setBlocks(document.blocks);
+              setMeta(document.meta ?? initialMeta);
+            }
+          }
+        }
+      } catch (error) {
+        if (!cancelled) setStatus({ kind: "err", text: error instanceof Error ? `Could not load Supabase draft: ${error.message}` : "Could not load Supabase draft." });
+      } finally {
+        if (!cancelled) setCloudDraftReady(true);
+      }
+    };
+    void loadCloudDraft();
+    return () => { cancelled = true; };
+  }, [supabase, auth?.user.id, initialMeta]);
+
+  useEffect(() => {
+    if (!cloudDraftReady || !supabase || !auth?.user.id) return;
+    const timeoutId = window.setTimeout(() => {
+      void (async () => {
+        try {
+          const row = { owner_id: auth.user.id, name: "Current editor", document: { blocks, meta } };
+          if (cloudDraftId) {
+            const { error } = await supabase.from("editor_drafts").update(row).eq("id", cloudDraftId).eq("owner_id", auth.user.id);
+            if (error) throw error;
+          } else {
+            const { data, error } = await supabase.from("editor_drafts").insert(row).select("id").single();
+            if (error) throw error;
+            setCloudDraftId(data.id);
+          }
+        } catch (error) {
+          setStatus({ kind: "err", text: error instanceof Error ? `Could not save Supabase draft: ${error.message}` : "Could not save Supabase draft." });
+        }
+      })();
+    }, 800);
+    return () => window.clearTimeout(timeoutId);
+  }, [cloudDraftReady, supabase, auth?.user.id, cloudDraftId, blocks, meta]);
 
   const selected = useMemo(
     () => blocks.find((b) => b.id === selectedId) ?? null,

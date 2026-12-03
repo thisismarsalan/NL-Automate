@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 
 import { Sidebar } from "@/components/Sidebar";
+import { SupabaseGate } from "@/components/auth/SupabaseGate";
 
 import "./globals.css";
 
@@ -38,10 +39,12 @@ export default function RootLayout({
         />
       </head>
       <body className="min-h-screen bg-canvas font-sans text-slate-900 antialiased">
-        <div className="flex min-h-screen">
-          <Sidebar />
-          <main className="min-w-0 flex-1">{children}</main>
-        </div>
+        <SupabaseGate>
+          <div className="flex min-h-screen">
+            <Sidebar />
+            <main className="min-w-0 flex-1">{children}</main>
+          </div>
+        </SupabaseGate>
       </body>
     </html>
   );
