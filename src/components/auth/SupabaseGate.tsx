@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import type { User } from "@supabase/supabase-js";
 import { getSupabaseClient } from "@/lib/supabase/client";
@@ -26,6 +26,7 @@ export function SupabaseGate({ children }: { children: ReactNode }) {
   const [mode, setMode] = useState<"signin" | "signup">("signin");
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
+  const authStateCommittedRef = useRef(false);
 
   useEffect(() => {
     if (!supabase) return;
@@ -33,8 +34,11 @@ export function SupabaseGate({ children }: { children: ReactNode }) {
     const readyFallback = window.setTimeout(() => {
       if (mounted) setAuthReady(true);
     }, 5000);
-    const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
+    const { data: listener } = supabase.auth.onAuthStateChange((event, session) => {
       if (!mounted) return;
+      // Do not let a delayed INITIAL_SESSION (often null) overwrite a newer sign-in event.
+      if (event === "INITIAL_SESSION" && authStateCommittedRef.current) return;
+      authStateCommittedRef.current = true;
       window.clearTimeout(readyFallback);
       setUser(session?.user ?? null);
       setAuthReady(true);
@@ -56,10 +60,16 @@ export function SupabaseGate({ children }: { children: ReactNode }) {
         const { data, error } = await supabase.auth.signUp({ email: email.trim(), password, options: { emailRedirectTo: window.location.origin } });
         if (error) throw error;
         if (!data.session) setMessage("Account created. Check your email to confirm, then sign in.");
-        else setMessage("Account created and signed in.");
+        else {
+          authStateCommittedRef.current = true;
+          setUser(data.session.user);
+          setMessage("Account created and signed in.");
+        }
       } else {
-        const { error } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
+        const { data, error } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
         if (error) throw error;
+        authStateCommittedRef.current = true;
+        setUser(data.session.user);
       }
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Authentication failed. Please try again.");
