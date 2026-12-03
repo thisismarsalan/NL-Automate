@@ -630,6 +630,19 @@ export function BannerStudio() {
     setProducts((prev) => prev.map((p) => (p.id === id ? { ...p, ...patch } : p)));
   }, []);
 
+  /** Patches a product wherever it lives — manual list or a price set. */
+  const patchBannerProduct = useCallback((id: string, patch: Partial<Product>) => {
+    setProducts((prev) => prev.map((p) => (p.id === id ? { ...p, ...patch } : p)));
+    setPriceSets((prev) =>
+      prev
+        ? prev.map((set) => ({
+            ...set,
+            products: set.products.map((p) => (p.id === id ? { ...p, ...patch } : p)),
+          }))
+        : prev
+    );
+  }, []);
+
   /** Swaps a body banner with its neighbour (body order only — spares stay put). */
   const moveProduct = useCallback((id: string, direction: -1 | 1) => {
     setProducts((prev) => {
@@ -1460,6 +1473,73 @@ export function BannerStudio() {
                 <p className="mt-2 text-[10px] text-slate-400">Font choice applies to editable SVG and raster exports, using fonts installed on the viewing system.</p>
               </div>
 
+              <div className="mt-4 rounded-xl border border-slate-200 p-3">
+                <h3 className="text-xs font-semibold text-slate-800">Body banner layout</h3>
+                <p className="mt-0.5 text-[11px] text-slate-500">Change the product banner design — image side, card style, and text alignment. Applies to body banners in this design unless individually flipped.</p>
+                <div className="mt-3 grid gap-3 sm:grid-cols-3">
+                  <div>
+                    <div className="mb-1 text-[11px] font-medium text-slate-600">Image side</div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {([
+                        { id: "alternate", label: "Alternate" },
+                        { id: "left", label: "Left" },
+                        { id: "right", label: "Right" },
+                      ] as const).map((option) => (
+                        <button
+                          key={option.id}
+                          type="button"
+                          onClick={() => updateActiveTemplateOverrides({ bodyImageSide: option.id })}
+                          aria-pressed={(activeThemeOverrides.bodyImageSide ?? baseTheme.bodyImageSide) === option.id}
+                          className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition ${(activeThemeOverrides.bodyImageSide ?? baseTheme.bodyImageSide) === option.id ? "border-brand-500 bg-brand-50 text-brand-700" : "border-slate-200 text-slate-600 hover:border-slate-300"}`}
+                        >
+                          {option.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="mb-1 text-[11px] font-medium text-slate-600">Card style</div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {([
+                        { id: "bordered", label: "Bordered" },
+                        { id: "plain", label: "Plain" },
+                      ] as const).map((option) => (
+                        <button
+                          key={option.id}
+                          type="button"
+                          onClick={() => updateActiveTemplateOverrides({ cardStyle: option.id })}
+                          aria-pressed={(activeThemeOverrides.cardStyle ?? baseTheme.cardStyle) === option.id}
+                          className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition ${(activeThemeOverrides.cardStyle ?? baseTheme.cardStyle) === option.id ? "border-brand-500 bg-brand-50 text-brand-700" : "border-slate-200 text-slate-600 hover:border-slate-300"}`}
+                        >
+                          {option.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="mb-1 text-[11px] font-medium text-slate-600">Text alignment</div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {([
+                        { id: "left", label: "Left" },
+                        { id: "center", label: "Center" },
+                        { id: "right", label: "Right" },
+                      ] as const).map((option) => (
+                        <button
+                          key={option.id}
+                          type="button"
+                          onClick={() => updateActiveTemplateOverrides({ textAlign: option.id })}
+                          aria-pressed={(activeThemeOverrides.textAlign ?? baseTheme.textAlign) === option.id}
+                          className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition ${(activeThemeOverrides.textAlign ?? baseTheme.textAlign) === option.id ? "border-brand-500 bg-brand-50 text-brand-700" : "border-slate-200 text-slate-600 hover:border-slate-300"}`}
+                        >
+                          {option.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+                <p className="mt-2 text-[10px] text-slate-400">Tip: use “Flip image side” on a banner preview to override that product across designs; use “Use layout” to clear it.</p>
+              </div>
+
               <div className="mt-4 mb-2 text-xs font-medium text-slate-600">Hero layout</div>
               <div className="flex gap-2">
                 {(
@@ -1721,6 +1801,20 @@ export function BannerStudio() {
                     <span className="text-xs text-slate-600">{item.label}</span>
                   </div>
                   <div className="flex gap-2">
+                    {item.kind === "body" && item.productId ? (
+                      <Button
+                        variant="secondary"
+                        onClick={() => patchBannerProduct(item.productId!, { bodyImageSide: item.imageLeft ? "right" : "left" })}
+                        title="Move this banner's product image to the other side"
+                      >
+                        Flip image side
+                      </Button>
+                    ) : null}
+                    {item.kind === "body" && item.productId && item.hasImageSideOverride ? (
+                      <Button variant="secondary" onClick={() => patchBannerProduct(item.productId!, { bodyImageSide: undefined })}>
+                        Use layout
+                      </Button>
+                    ) : null}
                     <Button variant="secondary" onClick={() => exportSvg(item)}>
                       SVG
                     </Button>

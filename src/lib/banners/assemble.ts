@@ -29,6 +29,11 @@ export interface BannerSpec {
   height: number;
   svg: string;
   fileBase: string;
+  /** Product this body banner was generated from (body banners only). */
+  productId?: string;
+  /** Whether the product image sits on the left in this banner (body only). */
+  imageLeft?: boolean;
+  hasImageSideOverride?: boolean;
 }
 
 export interface BannerRequest {
@@ -120,13 +125,18 @@ export function buildBannerSet(request: BannerRequest): BannerSpec[] {
         if (slotOf(s, body.length) === i) pushSection(text, s);
       });
     }
+    const side = product.bodyImageSide ?? theme.bodyImageSide;
+    const imageLeft = side === "left" || (side !== "right" && i % 2 === 0);
     list.push({
       id: `body-${product.id ?? i}`,
       kind: "body",
       label: `${product.name} · ${BODY_WIDTH}×${BODY_HEIGHT}`,
       width: BODY_WIDTH,
       height: BODY_HEIGHT,
-      svg: bodyBannerSvg(product, theme, i % 2 === 0),
+      svg: bodyBannerSvg(product, theme, imageLeft),
+      productId: product.id,
+      imageLeft,
+      hasImageSideOverride: !!product.bodyImageSide,
       fileBase: `${pad(index)}-${slugify(product.name)}-1600x729`,
     });
     index += 1;

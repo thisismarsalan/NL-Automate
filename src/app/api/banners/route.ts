@@ -2,13 +2,15 @@ import { NextResponse } from "next/server";
 
 import { buildBannerSet } from "@/lib/banners/assemble";
 import type { HeroContent } from "@/lib/banners/svg";
-import type { HeroMode, HeroTextSide, Product } from "@/lib/banners/types";
+import type { BannerThemeOverrides, HeroMode, HeroTextSide, Product } from "@/lib/banners/types";
 
 export const runtime = "nodejs";
 
 export interface BannerPayload {
   products?: Product[];
   themeId?: string;
+  /** Optional body banner layout. */
+  bodyLayout?: Pick<BannerThemeOverrides, "bodyImageSide" | "cardStyle" | "textAlign">;
   heroMode?: HeroMode;
   hero?: { headline?: string; subheadline?: string; cta?: string };
   heroImage?: string;
@@ -73,6 +75,11 @@ export async function POST(request: Request) {
   const banners = buildBannerSet({
     products,
     themeId: payload.themeId ?? "tcs-signature",
+    themeOverrides: {
+      ...(["left", "right", "alternate"].includes(payload.bodyLayout?.bodyImageSide ?? "") ? { bodyImageSide: payload.bodyLayout!.bodyImageSide } : {}),
+      ...(["bordered", "plain"].includes(payload.bodyLayout?.cardStyle ?? "") ? { cardStyle: payload.bodyLayout!.cardStyle } : {}),
+      ...(["left", "right", "center"].includes(payload.bodyLayout?.textAlign ?? "") ? { textAlign: payload.bodyLayout!.textAlign } : {}),
+    },
     heroMode: payload.heroMode === "photo" ? "photo" : "collage",
     hero: heroContent,
     heroImage: payload.heroImage,
