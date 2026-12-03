@@ -75,6 +75,10 @@ The editor provides reusable content blocks (header, heading, text, image, butto
 
 These routes support design and product selection; there are no newsletter-sending or subscriber-management endpoints.
 
+## Supabase workspace and authentication
+
+Set `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY` (or `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`) in `.env.local` and the Vercel project environment. These values use the Supabase project URL and the public/publishable API key; never expose the database password or `service_role` key in client code. The app requires email/password sign-in before opening the workspace. Enable Supabase email auth and set the project Site URL plus allowed redirect URLs to your deployed app origin; email-confirmation signup links return there. Supabase Auth sessions are stored in the browser, and database row-level security scopes records to the signed-in user. Custom banner templates, newsletter settings/history/no-repeat IDs, and the current email-editor draft sync to their corresponding Supabase tables. Existing local custom templates are imported on first sign-in when the cloud library is empty.
+
 ## Local development
 
 ```bash

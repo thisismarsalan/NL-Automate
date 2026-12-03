@@ -4,6 +4,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import * as XLSX from "xlsx";
 
 import { Badge, Button, Card, CardHeader, Input, PageHeader } from "@/components/ui";
+import { useSupabaseAuth } from "@/components/auth/SupabaseGate";
+import { getSupabaseClient } from "@/lib/supabase/client";
 import type { ProductPair, StoreProduct } from "@/lib/newsletter-automation";
 
 type NewsletterExportFormat = "xlsx" | "pdf" | "docx";
@@ -368,6 +370,8 @@ function ProductCard({ pair, side, onRemove, onReplace, onMove, first, last, rep
 }
 
 export function NewsletterAutomation() {
+  const auth = useSupabaseAuth();
+  const supabase = useMemo(() => getSupabaseClient(), []);
   const [settings, setSettings] = useLocalJson(SETTINGS_KEY, DEFAULT_SETTINGS);
   const [history, setHistory] = useLocalJson<NewsletterHistory[]>(HISTORY_KEY, []);
   const [seenPairIds, setSeenPairIds] = useLocalJson<string[]>(SEEN_PAIR_IDS_KEY, []);
@@ -382,6 +386,113 @@ export function NewsletterAutomation() {
   const [exporting, setExporting] = useState(false);
   const [categoryDraft, setCategoryDraft] = useState("");
   const busyRef = useRef(false);
+  const [cloudDataReady, setCloudDataReady] = useState(false);
+  const legacySettingsRef = useRef(settings);
+  const legacyHistoryRef = useRef(history);
+  const legacySeenRef = useRef(seenPairIds);
+
+  useEffect(() => {
+    if (!supabase || !auth?.user.id) return;
+    let cancelled = false;
+    let loadSucceeded = false;
+    const loadCloudData = async () => {
+      try {
+        const [settingsResult, historyResult, seenResult] = await Promise.all([
+          supabase.from("newsletter_settings").select("settings").eq("owner_id", auth.user.id).maybeSingle(),
+          supabase.from("newsletter_history").select("id,created_at,newsletter_date,theme,threshold_usd,high_products,low_products,export_name,export_format").eq("owner_id", auth.user.id).order("created_at", { ascending: false }).limit(30),
+          supabase.from("newsletter_seen_products").select("product_key").eq("owner_id", auth.user.id),
+        ]);
+        if (settingsResult.error) throw settingsResult.error;
+        if (historyResult.error) throw historyResult.error;
+        if (seenResult.error) throw seenResult.error;
+        if (settingsResult.data?.settings) setSettings({ ...DEFAULT_SETTINGS, ...(settingsResult.data.settings as Partial<AutomationSettings>) });
+        else {
+          const { error } = await supabase.from("newsletter_settings").upsert({ owner_id: auth.user.id, settings: legacySettingsRef.current }, { onConflict: "owner_id" });
+          if (error) throw error;
+        }
+        const cloudHistory: NewsletterHistory[] = (historyResult.data ?? []).map((row) => ({
+          id: row.id,
+          createdAt: row.created_at,
+          newsletterDate: row.newsletter_date ?? "",
+          theme: row.theme ?? "",
+          thresholdUsd: Number(row.threshold_usd ?? 40),
+          high: row.high_products as ProductPair[],
+          low: row.low_products as ProductPair[],
+          exportName: row.export_name ?? "newsletter.xlsx",
+          exportFormat: row.export_format as NewsletterExportFormat,
+        }));
+        const cloudSeen = (seenResult.data ?? []).map((row) => row.product_key);
+        if (cloudHistory.length) {
+          setHistory(cloudHistory);
+        } else if (legacyHistoryRef.current.length) {
+          const { error } = await supabase.from("newsletter_history").insert(legacyHistoryRef.current.map((entry) => ({
+            id: entry.id,
+            owner_id: auth.user.id,
+            newsletter_date: entry.newsletterDate || null,
+            theme: entry.theme,
+            threshold_usd: entry.thresholdUsd,
+            export_format: entry.exportFormat ?? "xlsx",
+            export_name: entry.exportName,
+            high_products: entry.high,
+            low_products: entry.low,
+            created_at: entry.createdAt,
+          })));
+          if (error) throw error;
+        }
+        if (cloudSeen.length) setSeenPairIds(cloudSeen);
+        else if (legacySeenRef.current.length) {
+          const { error } = await supabase.from("newsletter_seen_products").upsert(legacySeenRef.current.map((product_key) => ({ owner_id: auth.user.id, product_key })), { onConflict: "owner_id,product_key" });
+          if (error) throw error;
+        }
+        loadSucceeded = true;
+      } catch (error) {
+        if (!cancelled) setError(error instanceof Error ? `Supabase history sync failed: ${error.message}` : "Supabase history sync failed.");
+      } finally {
+        if (!cancelled && loadSucceeded) setCloudDataReady(true);
+      }
+    };
+    void loadCloudData();
+    return () => { cancelled = true; };
+  }, [supabase, auth?.user.id, setSettings, setHistory, setSeenPairIds]);
+
+  useEffect(() => {
+    if (!cloudDataReady || !supabase || !auth?.user.id) return;
+    const timeoutId = window.setTimeout(() => {
+      void (async () => {
+        try {
+          const { error: settingsError } = await supabase.from("newsletter_settings").upsert({ owner_id: auth.user.id, settings }, { onConflict: "owner_id" });
+          if (settingsError) throw settingsError;
+          const historyRows = history.map((entry) => ({
+            id: entry.id,
+            owner_id: auth.user.id,
+            newsletter_date: entry.newsletterDate || null,
+            theme: entry.theme,
+            threshold_usd: entry.thresholdUsd,
+            export_format: entry.exportFormat ?? "xlsx",
+            export_name: entry.exportName,
+            high_products: entry.high,
+            low_products: entry.low,
+            created_at: entry.createdAt,
+          }));
+          if (historyRows.length) {
+            const { error } = await supabase.from("newsletter_history").upsert(historyRows, { onConflict: "id" });
+            if (error) throw error;
+          }
+          let removeOldHistory = supabase.from("newsletter_history").delete().eq("owner_id", auth.user.id);
+          if (historyRows.length) removeOldHistory = removeOldHistory.not("id", "in", `(${historyRows.map((row) => row.id).join(",")})`);
+          const { error: removeHistoryError } = await removeOldHistory;
+          if (removeHistoryError) throw removeHistoryError;
+          if (seenPairIds.length) {
+            const { error } = await supabase.from("newsletter_seen_products").upsert(seenPairIds.map((product_key) => ({ owner_id: auth.user.id, product_key })), { onConflict: "owner_id,product_key" });
+            if (error) throw error;
+          }
+        } catch (error) {
+          setError(error instanceof Error ? `Supabase save failed: ${error.message}` : "Supabase save failed.");
+        }
+      })();
+    }, 500);
+    return () => window.clearTimeout(timeoutId);
+  }, [cloudDataReady, settings, history, seenPairIds, supabase, auth?.user.id]);
 
   const updateSettings = useCallback((patch: Partial<AutomationSettings>) => {
     setSettings((current) => ({ ...current, ...patch }));
