@@ -30,18 +30,18 @@ export function SupabaseGate({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!supabase) return;
     let mounted = true;
-    void supabase.auth.getSession().then(({ data, error }) => {
-      if (!mounted) return;
-      if (error) setMessage(error.message);
-      setUser(data.session?.user ?? null);
-      setAuthReady(true);
-    });
+    const readyFallback = window.setTimeout(() => {
+      if (mounted) setAuthReady(true);
+    }, 5000);
     const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (!mounted) return;
+      window.clearTimeout(readyFallback);
       setUser(session?.user ?? null);
       setAuthReady(true);
     });
     return () => {
       mounted = false;
+      window.clearTimeout(readyFallback);
       listener.subscription.unsubscribe();
     };
   }, [supabase]);
