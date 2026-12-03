@@ -21,10 +21,6 @@ interface AutomationSettings {
   excludeCategories: string;
   discountedOnly: boolean;
   newsletterDate: string;
-  scheduleEnabled: boolean;
-  scheduleDay: string;
-  scheduleTime: string;
-  lastScheduledDate: string;
 }
 
 interface NewsletterHistory {
@@ -59,12 +55,7 @@ const DEFAULT_SETTINGS: AutomationSettings = {
   excludeCategories: "",
   discountedOnly: false,
   newsletterDate: localDate(),
-  scheduleEnabled: false,
-  scheduleDay: "1",
-  scheduleTime: "09:00",
-  lastScheduledDate: "",
 };
-const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const CAMPAIGN_THEMES = [
   "Birthday", "Eid", "Wedding", "Anniversary", "Valentine's Day", "Mother's Day",
   "Father's Day", "Congratulations", "Get Well Soon", "New Baby", "Graduation",
@@ -498,12 +489,12 @@ export function NewsletterAutomation() {
     setSettings((current) => ({ ...current, ...patch }));
   }, [setSettings]);
 
-  const generate = useCallback(async (scheduled = false) => {
+  const generate = useCallback(async () => {
     if (busyRef.current) return;
     busyRef.current = true;
     setLoading(true);
     setError("");
-    setStatus(scheduled ? "Weekly run started — fetching fresh store data…" : "Fetching live products and matching both stores…");
+    setStatus("Fetching live products and matching both stores…");
     const excludedPairIds = [...new Set([
       ...seenPairIds,
       ...history.flatMap((record) => [...record.high, ...record.low].flatMap(repeatGuardKeys)),
@@ -553,29 +544,6 @@ export function NewsletterAutomation() {
       setLoading(false);
     }
   }, [history, seenPairIds, setSeenPairIds, settings]);
-
-  // Browser-side schedule: it runs only while this page is open. The saved
-  // schedule survives reloads and catches up when the page is opened that day.
-  useEffect(() => {
-    if (!settings.scheduleEnabled) return;
-    const checkSchedule = () => {
-      if (document.visibilityState !== "visible" || busyRef.current) return;
-      const now = new Date();
-      const today = localDate();
-      if (String(now.getDay()) !== settings.scheduleDay || settings.lastScheduledDate === today) return;
-      const [hour, minute] = settings.scheduleTime.split(":").map(Number);
-      if (now.getHours() < hour || (now.getHours() === hour && now.getMinutes() < minute)) return;
-      updateSettings({ lastScheduledDate: today });
-      void generate(true);
-    };
-    checkSchedule();
-    const timer = window.setInterval(checkSchedule, 60_000);
-    document.addEventListener("visibilitychange", checkSchedule);
-    return () => {
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", checkSchedule);
-    };
-  }, [generate, settings.lastScheduledDate, settings.scheduleDay, settings.scheduleEnabled, settings.scheduleTime, updateSettings]);
 
   const allSelectedIds = useMemo(() => new Set([...high, ...low].map((pair) => pair.id)), [high, low]);
   const replacementOptions = useCallback((segment: "high" | "low", currentId: string) => {
@@ -737,16 +705,6 @@ export function NewsletterAutomation() {
             </div>
             {error ? <p role="alert" className="mt-3 rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-700">{error}</p> : null}
             {status ? <p role="status" className="mt-3 rounded-lg bg-brand-50 px-3 py-2 text-sm text-brand-800">{status}</p> : null}
-          </div>
-        </Card>
-
-        <Card>
-          <CardHeader title="Weekly generation" description="Save a preferred weekday and time for fresh product discovery." action={<Badge tone={settings.scheduleEnabled ? "green" : "slate"}>{settings.scheduleEnabled ? "Enabled in this browser" : "Not scheduled"}</Badge>} />
-          <div className="flex flex-wrap items-end gap-4 p-5">
-            <label className="flex items-center gap-2 pb-2 text-sm text-slate-700"><input type="checkbox" checked={settings.scheduleEnabled} onChange={(event) => updateSettings({ scheduleEnabled: event.target.checked })} className="h-4 w-4 accent-brand-600" />Schedule weekly</label>
-            <label className="block"><span className="mb-1.5 block text-xs font-medium text-slate-600">Day</span><select value={settings.scheduleDay} onChange={(event) => updateSettings({ scheduleDay: event.target.value })} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm">{WEEKDAYS.map((day, index) => <option key={day} value={index}>{day}</option>)}</select></label>
-            <Input label="Time (this device's timezone)" type="time" value={settings.scheduleTime} onChange={(event) => updateSettings({ scheduleTime: event.target.value })} className="w-36" />
-            <p className="max-w-xl text-xs leading-5 text-amber-800">This browser-only schedule runs only while this page is open (or when opened after the scheduled time that day). For unattended weekly runs while the browser is closed, a server scheduler plus persistent database is required; this project does not have those configured.</p>
           </div>
         </Card>
 
