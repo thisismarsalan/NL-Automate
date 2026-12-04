@@ -791,11 +791,18 @@ function NewsletterList({ title, subtitle, pairs, segment, onUpdate, replacement
 
 function AddProducts({ candidates, onAdd, disabled }: { candidates: ProductPair[]; onAdd: (pair: ProductPair) => string | null; disabled: boolean }) {
   const [selected, setSelected] = useState("");
+  const [search, setSearch] = useState("");
   const [internationalLink, setInternationalLink] = useState("");
   const [localLink, setLocalLink] = useState("");
   const [preview, setPreview] = useState<ProductPair | null>(null);
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState("");
+
+  const searchTerms = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const filteredCandidates = candidates.filter((pair) => {
+    const text = [pair.international.title, pair.local.title, pair.international.sku, pair.local.sku, pair.international.handle, pair.local.handle].join(" ").toLowerCase();
+    return searchTerms.every((term) => text.includes(term));
+  });
 
   async function loadLinks() {
     setMessage(""); setPreview(null); setLoading(true);
@@ -818,14 +825,18 @@ function AddProducts({ candidates, onAdd, disabled }: { candidates: ProductPair[
   return <Card>
     <CardHeader title="Add products" description="Add an available matched product, or paste both store links to add a product manually. Products go into the high or low list based on their USD price." />
     <div className="space-y-4 p-5">
+      <div>
+        <Input label="Search matched products" type="search" value={search} disabled={disabled || loading} onChange={(event) => { setSearch(event.target.value); setSelected(""); }} placeholder="Search by product name, SKU or handle" />
+        <p className="mt-1 text-xs text-slate-500">Searches available approved matches from the latest generation, not the full store catalog.</p>
+      </div>
       <div className="flex flex-wrap items-end gap-2">
         <label className="block min-w-0 flex-1"><span className="mb-1 block text-xs font-medium text-slate-600">Available matched products</span>
           <select value={selected} onChange={(event) => setSelected(event.target.value)} disabled={disabled || loading} className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm">
-            <option value="">{candidates.length ? "Choose a product" : "No available matched products — generate first"}</option>
-            {candidates.map((pair) => <option key={pair.id} value={pair.id}>{pair.international.title} · {money(pair.international.price, "USD")} ↔ {pair.local.title}</option>)}
+            <option value="">{!candidates.length ? "No available matched products — generate first" : !filteredCandidates.length ? "No matching products found" : "Choose a product"}</option>
+            {filteredCandidates.map((pair) => <option key={pair.id} value={pair.id}>{pair.international.title} · {money(pair.international.price, "USD")} ↔ {pair.local.title}</option>)}
           </select>
         </label>
-        <Button variant="secondary" disabled={disabled || loading || !candidates.some((pair) => pair.id === selected)} onClick={() => { const pair = candidates.find((item) => item.id === selected); if (pair) add(pair); }}>Add product</Button>
+        <Button variant="secondary" disabled={disabled || loading || !filteredCandidates.some((pair) => pair.id === selected)} onClick={() => { const pair = filteredCandidates.find((item) => item.id === selected); if (pair) add(pair); }}>Add product</Button>
       </div>
       <div className="border-t border-slate-100 pt-4">
         <div className="mb-2 text-sm font-semibold text-slate-800">Add using product links</div>
