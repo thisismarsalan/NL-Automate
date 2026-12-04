@@ -547,12 +547,24 @@ export function NewsletterAutomation() {
 
   const allSelectedIds = useMemo(() => new Set([...high, ...low].map((pair) => pair.id)), [high, low]);
   const replacementOptions = useCallback((segment: "high" | "low", currentId: string) => {
-    const threshold = Number(settings.thresholdUsd) || 40;
+    const threshold = Number(settings.thresholdUsd);
     return candidates.filter((pair) => {
       if (pair.id === currentId || allSelectedIds.has(pair.id) || (pair.needsReview && !pair.approved)) return false;
       return segment === "high" ? pair.international.price >= threshold : pair.international.price < threshold;
     }).sort((a, b) => b.relevance - a.relevance);
   }, [allSelectedIds, candidates, settings.thresholdUsd]);
+
+  const addPair = useCallback((pair: ProductPair): string | null => {
+    if ([...high, ...low].some((item) => item.id === pair.id || item.international.handle === pair.international.handle || item.local.handle === pair.local.handle)) return "This product is already in a list.";
+    const threshold = Number(settings.thresholdUsd);
+    const segment = pair.international.price >= (Number.isFinite(threshold) ? threshold : 40) ? "high" : "low";
+    if ((segment === "high" ? high : low).length >= 100) return "Each list can contain at most 100 products.";
+    if (segment === "high") setHigh((items) => [...items, pair]); else setLow((items) => [...items, pair]);
+    setSeenPairIds((ids) => [...new Set([...ids, ...repeatGuardKeys(pair)])]);
+    setHasGenerated(true);
+    setApproved(false);
+    return null;
+  }, [high, low, settings.thresholdUsd, setSeenPairIds]);
 
   const replacePair = useCallback((segment: "high" | "low", index: number) => {
     const current = segment === "high" ? high : low;
@@ -568,7 +580,7 @@ export function NewsletterAutomation() {
     const approvedPair = { ...pair, approved: true };
     setCandidates((items) => items.map((item) => item.id === pair.id ? approvedPair : item));
     setSeenPairIds((ids) => [...new Set([...ids, ...repeatGuardKeys(pair)])]);
-    const threshold = Number(settings.thresholdUsd) || 40;
+    const threshold = Number(settings.thresholdUsd);
     if (pair.international.price >= threshold) {
       setHigh((items) => items.length < Number(settings.quantity) && !items.some((item) => item.id === pair.id) ? [...items, approvedPair] : items);
     } else {
@@ -591,7 +603,7 @@ export function NewsletterAutomation() {
         createdAt: new Date().toISOString(),
         newsletterDate: date,
         theme: settings.theme,
-        thresholdUsd: Number(settings.thresholdUsd) || 40,
+        thresholdUsd: Number(settings.thresholdUsd),
         high,
         low,
         exportName: fileName,
@@ -708,6 +720,8 @@ export function NewsletterAutomation() {
           </div>
         </Card>
 
+        <AddProducts candidates={candidates.filter((pair) => pair.approved && !allSelectedIds.has(pair.id))} onAdd={addPair} disabled={loading || exporting} />
+
         {hasGenerated ? (
           <>
             {reviewedPairs.length ? <Card>
@@ -719,8 +733,8 @@ export function NewsletterAutomation() {
                 </div>)}
               </div>
             </Card> : null}
-            <NewsletterList title="3 · International · High price" subtitle={`International price ≥ ${money(Number(settings.thresholdUsd) || 40, "USD")} · local counterpart is synced in the Excel export`} pairs={high} segment="high" onUpdate={setHigh} replacementOptions={replacementOptions} onReplace={replacePair} />
-            <NewsletterList title="4 · International · Low price" subtitle={`International price < ${money(Number(settings.thresholdUsd) || 40, "USD")} · local counterpart is synced in the Excel export`} pairs={low} segment="low" onUpdate={setLow} replacementOptions={replacementOptions} onReplace={replacePair} />
+            <NewsletterList title="3 · International · High price" subtitle={`International price ≥ ${money(Number(settings.thresholdUsd), "USD")} · local counterpart is synced in the Excel export`} pairs={high} segment="high" onUpdate={setHigh} replacementOptions={replacementOptions} onReplace={replacePair} />
+            <NewsletterList title="4 · International · Low price" subtitle={`International price < ${money(Number(settings.thresholdUsd), "USD")} · local counterpart is synced in the Excel export`} pairs={low} segment="low" onUpdate={setLow} replacementOptions={replacementOptions} onReplace={replacePair} />
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-brand-200 bg-brand-50 p-4">
               <div><div className="text-sm font-semibold text-brand-950">Review the two international price lists</div><div className="mt-1 text-xs text-brand-800">Local product matches stay synchronized and are included in the Excel export.</div>{approved ? <Badge tone="green">Approved & exported</Badge> : null}</div>
               <div className="flex flex-wrap items-end gap-2">
@@ -772,4 +786,58 @@ function NewsletterList({ title, subtitle, pairs, segment, onUpdate, replacement
       ) : <p className="px-5 py-5 text-sm text-slate-500">No products in this segment yet. Regenerate with broader filters or approve a reviewed match.</p>}
     </Card>
   );
+}
+
+
+function AddProducts({ candidates, onAdd, disabled }: { candidates: ProductPair[]; onAdd: (pair: ProductPair) => string | null; disabled: boolean }) {
+  const [selected, setSelected] = useState("");
+  const [internationalLink, setInternationalLink] = useState("");
+  const [localLink, setLocalLink] = useState("");
+  const [preview, setPreview] = useState<ProductPair | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [message, setMessage] = useState("");
+
+  async function loadLinks() {
+    setMessage(""); setPreview(null); setLoading(true);
+    try {
+      const response = await fetch("/api/newsletter-automation/manual-product", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ internationalLink, localLink }),
+      });
+      const result = await response.json() as { pair?: ProductPair; error?: string };
+      if (!response.ok || !result.pair) throw new Error(result.error || "Could not load the product links.");
+      setPreview(result.pair);
+    } catch (error) { setMessage(error instanceof Error ? error.message : "Could not load the product links."); }
+    finally { setLoading(false); }
+  }
+  function add(pair: ProductPair) {
+    const error = onAdd(pair);
+    setMessage(error ?? `Added ${pair.international.title} to its price list.`);
+    if (!error) { setPreview(null); setSelected(""); }
+  }
+  return <Card>
+    <CardHeader title="Add products" description="Add an available matched product, or paste both store links to add a product manually. Products go into the high or low list based on their USD price." />
+    <div className="space-y-4 p-5">
+      <div className="flex flex-wrap items-end gap-2">
+        <label className="block min-w-0 flex-1"><span className="mb-1 block text-xs font-medium text-slate-600">Available matched products</span>
+          <select value={selected} onChange={(event) => setSelected(event.target.value)} disabled={disabled || loading} className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm">
+            <option value="">{candidates.length ? "Choose a product" : "No available matched products — generate first"}</option>
+            {candidates.map((pair) => <option key={pair.id} value={pair.id}>{pair.international.title} · {money(pair.international.price, "USD")} ↔ {pair.local.title}</option>)}
+          </select>
+        </label>
+        <Button variant="secondary" disabled={disabled || loading || !candidates.some((pair) => pair.id === selected)} onClick={() => { const pair = candidates.find((item) => item.id === selected); if (pair) add(pair); }}>Add product</Button>
+      </div>
+      <div className="border-t border-slate-100 pt-4">
+        <div className="mb-2 text-sm font-semibold text-slate-800">Add using product links</div>
+        <p className="mb-3 text-xs text-slate-500">Paste the matching international (USD) and local (PKR) product page links. Review both products before adding; manual additions bypass discovery filters and no-repeat history.</p>
+        <div className="grid gap-3 md:grid-cols-2">
+          <Input label="International product link (USD)" type="url" value={internationalLink} disabled={disabled || loading} onChange={(event) => { setInternationalLink(event.target.value); setPreview(null); }} placeholder="https://int.sentimentsexpress.com/products/..." />
+          <Input label="Local product link (PKR)" type="url" value={localLink} disabled={disabled || loading} onChange={(event) => { setLocalLink(event.target.value); setPreview(null); }} placeholder="https://sentimentsexpress.com/products/..." />
+        </div>
+        <div className="mt-3"><Button variant="secondary" disabled={disabled || loading || !internationalLink.trim() || !localLink.trim()} onClick={() => void loadLinks()}>{loading ? "Loading products…" : "Review links"}</Button></div>
+        {preview ? <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-slate-800"><p>Confirm these are the same product:</p><p className="mt-1">International: {preview.international.title} · {money(preview.international.price, "USD")}</p><p>Local: {preview.local.title} · {money(preview.local.price, "PKR")}</p><div className="mt-2"><Button disabled={disabled} onClick={() => add(preview)}>Confirm &amp; add product</Button></div></div> : null}
+      </div>
+      {message ? <p role="status" className="text-sm text-slate-700">{message}</p> : null}
+    </div>
+  </Card>;
 }

@@ -23,7 +23,7 @@ export interface ProductPair {
   id: string;
   international: StoreProduct;
   local: StoreProduct;
-  matchMethod: "sku" | "handle" | "title" | "similarity";
+  matchMethod: "sku" | "handle" | "title" | "similarity" | "manual";
   confidence: number;
   needsReview: boolean;
   approved: boolean;
@@ -402,4 +402,40 @@ export async function discoverNewsletterProducts(options: DiscoveryOptions): Pro
 
 export function discoverStoreOrigin(value: string, store: StoreKey): string {
   return normalizeStoreOrigin(value, store).origin;
+}
+
+/** Resolve an explicitly supplied pair without permitting arbitrary server-side fetches. */
+export async function resolveManualProductPair(internationalLink: string, localLink: string): Promise<ProductPair> {
+  async function resolve(link: string, store: StoreKey): Promise<StoreProduct> {
+    let url: URL;
+    try { url = new URL(link.trim()); } catch { throw new Error(`Enter a valid ${store} product link.`); }
+    const origin = normalizeStoreOrigin(url.origin, store);
+    if (url.username || url.password || url.port) throw new Error("Product links cannot contain credentials or a custom port.");
+    const match = url.pathname.match(/^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?products\/([a-z0-9][a-z0-9-]*)\/?$/i);
+    if (!match) throw new Error(`Enter a valid ${store} Shopify product page link.`);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+    try {
+      const response = await fetch(new URL(`/products/${match[1]}.js`, origin), {
+        signal: controller.signal, redirect: "error", cache: "no-store", headers: { Accept: "application/json" },
+      });
+      if (!response.ok) throw new Error(`Could not load the ${store} product (HTTP ${response.status}).`);
+      const raw = await response.json() as ShopifyProductJson;
+      // Shopify's Ajax product endpoint returns integer minor currency units.
+      const converted = { ...raw, variants: raw.variants?.map((variant) => ({
+        ...variant,
+        price: toNumber(variant.price) / 100,
+        compare_at_price: toNumber(variant.compare_at_price) / 100,
+      })) };
+      const product = normalizeProduct(converted, origin, store === "international" ? "USD" : "PKR");
+      if (!product || product.handle.toLowerCase() !== match[1].toLowerCase()) throw new Error(`Invalid ${store} product data.`);
+      if (!product.available) throw new Error(`The ${store} product is out of stock.`);
+      return product;
+    } catch (error) {
+      if (error instanceof Error && error.name === "AbortError") throw new Error(`Timed out loading the ${store} product.`);
+      throw error;
+    } finally { clearTimeout(timer); }
+  }
+  const [international, local] = await Promise.all([resolve(internationalLink, "international"), resolve(localLink, "local")]);
+  return { id: `${international.handle}::${local.handle}`, international, local, matchMethod: "manual", confidence: 1, needsReview: false, approved: true, relevance: 0 };
 }
