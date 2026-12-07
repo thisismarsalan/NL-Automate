@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 
 import { buildBannerSet } from "@/lib/banners/assemble";
-import type { HeroContent } from "@/lib/banners/svg";
+import type { HeroContent, HeroPhotoStyle } from "@/lib/banners/svg";
 import type { BannerThemeOverrides, HeroMode, HeroTextSide, Product } from "@/lib/banners/types";
 
 export const runtime = "nodejs";
@@ -15,6 +15,7 @@ export interface BannerPayload {
   hero?: { headline?: string; subheadline?: string; cta?: string };
   heroImage?: string;
   heroTextSide?: HeroTextSide;
+  heroPhotoStyle?: Partial<HeroPhotoStyle>;
   /** Section header copy in order; spread evenly across the body sequence. */
   sections?: string[];
   /** Legacy single-header form — still accepted. */
@@ -60,9 +61,9 @@ export async function POST(request: Request) {
   }
 
   const heroContent: HeroContent = {
-    headline: payload.hero?.headline?.trim() || "She Said Yes!",
+    headline: payload.hero?.headline?.trim() ?? "She Said Yes!",
     subheadline: payload.hero?.subheadline ?? "",
-    cta: payload.hero?.cta?.trim() || "Gift Now",
+    cta: payload.hero?.cta?.trim() ?? "Gift Now",
   };
 
   let sections = Array.isArray(payload.sections)
@@ -84,6 +85,7 @@ export async function POST(request: Request) {
     hero: heroContent,
     heroImage: payload.heroImage,
     heroTextSide: payload.heroTextSide === "left" ? "left" : "right",
+    heroPhotoStyle: payload.heroPhotoStyle,
     sections,
   });
 
