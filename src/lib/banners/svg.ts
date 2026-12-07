@@ -196,6 +196,48 @@ export interface HeroContent {
   cta: string;
 }
 
+export interface HeroPhotoStyle {
+  textColor: string;
+  headlineSize: number;
+  subheadlineSize: number;
+  headlineItalic: boolean;
+  headlineBold: boolean;
+  textX: number;
+  textY: number;
+  ctaFill: string;
+  ctaText: string;
+  overlayColor: string;
+  overlayStart: number;
+  overlayMiddle: number;
+  overlayEnd: number;
+  overlayDirection: "auto" | "left" | "right" | "up" | "down";
+}
+
+export const DEFAULT_HERO_PHOTO_STYLE: HeroPhotoStyle = {
+  textColor: "#ffffff", headlineSize: 84, subheadlineSize: 30,
+  headlineItalic: true, headlineBold: true, textX: 110, textY: 0,
+  ctaFill: "#fdf8f3", ctaText: "", overlayColor: "#000000",
+  overlayStart: 0, overlayMiddle: 30, overlayEnd: 72, overlayDirection: "auto",
+};
+
+/** Bound values before interpolating them into SVG, including for API callers. */
+function photoStyle(input?: Partial<HeroPhotoStyle>): HeroPhotoStyle {
+  const d = DEFAULT_HERO_PHOTO_STYLE;
+  const number = (v: unknown, fallback: number, min: number, max: number) => typeof v === "number" && Number.isFinite(v) ? Math.max(min, Math.min(max, v)) : fallback;
+  const color = (v: unknown, fallback: string) => typeof v === "string" && /^#[0-9a-f]{6}$/i.test(v) ? v : fallback;
+  return {
+    textColor: color(input?.textColor, d.textColor), headlineSize: number(input?.headlineSize, d.headlineSize, 20, 160),
+    subheadlineSize: number(input?.subheadlineSize, d.subheadlineSize, 12, 80),
+    headlineItalic: typeof input?.headlineItalic === "boolean" ? input.headlineItalic : d.headlineItalic,
+    headlineBold: typeof input?.headlineBold === "boolean" ? input.headlineBold : d.headlineBold,
+    textX: number(input?.textX, d.textX, 0, 500), textY: number(input?.textY, d.textY, -300, 300),
+    ctaFill: color(input?.ctaFill, d.ctaFill), ctaText: color(input?.ctaText, d.ctaText),
+    overlayColor: color(input?.overlayColor, d.overlayColor), overlayStart: number(input?.overlayStart, d.overlayStart, 0, 100),
+    overlayMiddle: number(input?.overlayMiddle, d.overlayMiddle, 0, 100), overlayEnd: number(input?.overlayEnd, d.overlayEnd, 0, 100),
+    overlayDirection: ["auto", "left", "right", "up", "down"].includes(input?.overlayDirection ?? "") ? input!.overlayDirection! : d.overlayDirection,
+  };
+}
+
 export function heroCollageSvg(
   products: Product[],
   theme: BannerTheme,
@@ -274,15 +316,19 @@ export function heroPhotoSvg(
   imageUrl: string,
   theme: BannerTheme,
   content: HeroContent,
-  textSide: HeroTextSide = "right"
+  textSide: HeroTextSide = "right",
+  options?: Partial<HeroPhotoStyle>
 ): string {
   const right = textSide === "right";
+  const style = photoStyle(options);
+  const direction = style.overlayDirection === "auto" ? (right ? "right" : "left") : style.overlayDirection;
+  const coords = direction === "right" ? 'x1="0" y1="0" x2="1" y2="0"' : direction === "left" ? 'x1="1" y1="0" x2="0" y2="0"' : direction === "down" ? 'x1="0" y1="0" x2="0" y2="1"' : 'x1="0" y1="1" x2="0" y2="0"';
   // Shade darkens toward whichever side the headline sits on.
   const defs = `
-  <linearGradient id="heroShade" x1="${right ? 0 : 1}" y1="0" x2="${right ? 1 : 0}" y2="0">
-    <stop offset="0%" stop-color="#000000" stop-opacity="0"/>
-    <stop offset="45%" stop-color="#000000" stop-opacity="0.30"/>
-    <stop offset="100%" stop-color="#000000" stop-opacity="0.72"/>
+  <linearGradient id="heroShade" ${coords}>
+    <stop offset="0%" stop-color="${style.overlayColor}" stop-opacity="${style.overlayStart / 100}"/>
+    <stop offset="45%" stop-color="${style.overlayColor}" stop-opacity="${style.overlayMiddle / 100}"/>
+    <stop offset="100%" stop-color="${style.overlayColor}" stop-opacity="${style.overlayEnd / 100}"/>
   </linearGradient>`;
 
   const parts: string[] = [
@@ -296,19 +342,19 @@ export function heroPhotoSvg(
     `<rect width="${HERO_WIDTH}" height="${HERO_HEIGHT}" fill="url(#heroShade)"/>`
   );
 
-  const textX = right ? HERO_WIDTH - 110 : 110;
+  const textX = right ? HERO_WIDTH - style.textX : style.textX;
   const anchor = right ? "end" : "start";
 
-  const headlineLines = wrapText(content.headline, 620, 84);
-  const lineH = 84 * 1.1;
+  const headlineLines = wrapText(content.headline, 620, style.headlineSize);
+  const lineH = style.headlineSize * 1.1;
   const blockH =
     headlineLines.length * lineH +
-    (content.subheadline ? wrapText(content.subheadline, 600, 30).length * 30 * 1.4 : 0) +
+    (content.subheadline ? wrapText(content.subheadline, 600, style.subheadlineSize).length * style.subheadlineSize * 1.4 : 0) +
     (content.cta ? 26 + 64 : 0);
-  let baseline = HERO_HEIGHT / 2 - blockH / 2 + 84 * 0.8;
+  let baseline = HERO_HEIGHT / 2 - blockH / 2 + style.headlineSize * 0.8 + style.textY;
 
   parts.push(
-    `<text font-family="${theme.headlineFont}" font-style="italic" font-size="84" font-weight="700" fill="#FFFFFF" text-anchor="${anchor}">`
+    `<text font-family="${theme.headlineFont}" font-style="${style.headlineItalic ? "italic" : "normal"}" font-size="${style.headlineSize}" font-weight="${style.headlineBold ? 700 : 400}" fill="${style.textColor}" text-anchor="${anchor}">`
   );
   headlineLines.forEach((line) => {
     parts.push(`<tspan x="${textX}" y="${baseline}">${escapeXml(line)}</tspan>`);
@@ -317,14 +363,14 @@ export function heroPhotoSvg(
   parts.push(`</text>`);
 
   if (content.subheadline) {
-    const subLines = wrapText(content.subheadline, 600, 30);
+    const subLines = wrapText(content.subheadline, 600, style.subheadlineSize);
     let subY = baseline + 6;
     parts.push(
-      `<text font-family="${theme.bodyFont}" font-size="30" fill="#FFFFFF" opacity="0.9" text-anchor="${anchor}">`
+      `<text font-family="${theme.bodyFont}" font-size="${style.subheadlineSize}" fill="${style.textColor}" opacity="0.9" text-anchor="${anchor}">`
     );
     subLines.forEach((line) => {
       parts.push(`<tspan x="${textX}" y="${subY}">${escapeXml(line)}</tspan>`);
-      subY += 30 * 1.4;
+      subY += style.subheadlineSize * 1.4;
     });
     parts.push(`</text>`);
     baseline = subY;
@@ -336,8 +382,8 @@ export function heroPhotoSvg(
     const ctaX = right ? textX - ctaW : textX;
     parts.push(
       `<g>
-  <rect x="${ctaX}" y="${ctaY}" width="${ctaW}" height="64" rx="32" fill="#FDF8F3" opacity="0.94"/>
-  <text x="${ctaX + ctaW / 2}" y="${ctaY + 42}" text-anchor="middle" font-family="${theme.bodyFont}" font-size="25" font-weight="600" fill="${theme.primary}">${escapeXml(content.cta)}</text>
+  <rect x="${ctaX}" y="${ctaY}" width="${ctaW}" height="64" rx="32" fill="${style.ctaFill}" opacity="0.94"/>
+  <text x="${ctaX + ctaW / 2}" y="${ctaY + 42}" text-anchor="middle" font-family="${theme.bodyFont}" font-size="25" font-weight="600" fill="${style.ctaText || theme.primary}">${escapeXml(content.cta)}</text>
 </g>`
     );
   }

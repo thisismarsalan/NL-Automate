@@ -1,4 +1,4 @@
-import type { HeroContent } from "./svg";
+import type { HeroContent, HeroPhotoStyle } from "./svg";
 import {
   bodyBannerSvg,
   heroCollageSvg,
@@ -45,6 +45,7 @@ export interface BannerRequest {
   heroImage?: string;
   /** Which side the headline sits on in photo mode. Defaults to "right". */
   heroTextSide?: HeroTextSide;
+  heroPhotoStyle?: Partial<HeroPhotoStyle>;
   /**
    * Section header copy, in order. Headers are spread evenly across the body
    * sequence (3 headers over 6 products → before #1, #3, #5) so the finished
@@ -96,7 +97,8 @@ export function buildBannerSet(request: BannerRequest): BannerSpec[] {
             request.heroImage || heroProducts[0]?.imageUrl || "",
             theme,
             request.hero,
-            request.heroTextSide ?? "right"
+            request.heroTextSide ?? "right",
+            request.heroPhotoStyle
           )
         : heroCollageSvg(heroProducts, theme, request.hero),
     fileBase: "01-hero-1600x883",

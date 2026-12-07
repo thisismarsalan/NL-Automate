@@ -25,6 +25,8 @@ import type {
   SheetMode,
 } from "@/lib/banners/excel";
 import { buildBannerSet } from "@/lib/banners/assemble";
+import { DEFAULT_HERO_PHOTO_STYLE } from "@/lib/banners/svg";
+import type { HeroPhotoStyle } from "@/lib/banners/svg";
 import type { BannerSpec } from "@/lib/banners/assemble";
 import { suggestHeroPrompt } from "@/lib/banners/hero-prompt";
 import { parseNewsletterPdf } from "@/lib/banners/newsletter-pdf";
@@ -189,6 +191,7 @@ export function BannerStudio() {
   const [heroReferences, setHeroReferences] = useState<HeroReferenceImage[]>([]);
   const [heroReferencesDragging, setHeroReferencesDragging] = useState(false);
   const [heroTextSide, setHeroTextSide] = useState<HeroTextSide>("right");
+  const [heroPhotoStyle, setHeroPhotoStyle] = useState<HeroPhotoStyle>({ ...DEFAULT_HERO_PHOTO_STYLE });
   const [heroPrompt, setHeroPrompt] = useState("");
   const [aiConfigured, setAiConfigured] = useState<boolean | null>(null);
   const [aiBusy, setAiBusy] = useState(false);
@@ -858,6 +861,7 @@ export function BannerStudio() {
         hero,
         heroImage: designImage,
         heroTextSide,
+        heroPhotoStyle,
         sections: includeSection ? sections : [],
       });
       const variantId = templateId.replace(/[^a-zA-Z0-9-]+/g, "-");
@@ -873,7 +877,7 @@ export function BannerStudio() {
         })),
       };
     }));
-  }, [priceSets, products, selectedTemplateIds, customTemplates, themeId, themeOverrides, heroMode, hero, heroImage, heroTextSide, includeSection, sections]);
+  }, [priceSets, products, selectedTemplateIds, customTemplates, themeId, themeOverrides, heroMode, hero, heroImage, heroTextSide, heroPhotoStyle, includeSection, sections]);
   const banners = useMemo(() => bannerGroups.flatMap((group) => group.banners), [bannerGroups]);
 
   const exportSvg = useCallback((item: BannerSpec) => {
@@ -1739,6 +1743,28 @@ export function BannerStudio() {
                   className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm focus:border-brand-500 focus:outline-none"
                 />
               </label>
+
+              <div className="rounded-lg border border-slate-200 p-3 space-y-3">
+                <div className="flex items-center justify-between gap-2"><h3 className="text-sm font-semibold text-slate-800">Photo hero text &amp; gradient</h3><Button variant="ghost" onClick={() => setHeroPhotoStyle({ ...DEFAULT_HERO_PHOTO_STYLE })}>Reset style</Button></div>
+                <p className="text-xs text-slate-500">Applies to photo heroes, including custom image templates, in preview and exports. Use the headline and body font controls above. Text baked into an uploaded image cannot be edited.</p>
+                <div className="grid grid-cols-2 gap-3">
+                  {([ ["textColor", "Text color"], ["ctaFill", "Button color"], ["ctaText", "Button text color"], ["overlayColor", "Gradient color"] ] as const).map(([key, label]) => <label key={key} className="text-xs font-medium text-slate-600">{label}<input type="color" value={heroPhotoStyle[key] || theme.primary} onChange={(event) => setHeroPhotoStyle((old) => ({ ...old, [key]: event.target.value }))} className="mt-1 block h-9 w-full cursor-pointer rounded border border-slate-300" /></label>)}
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  {([ ["headlineSize", "Headline size", 20, 160], ["subheadlineSize", "Sub-headline size", 12, 80], ["textX", "Side margin", 0, 500], ["textY", "Vertical offset", -300, 300] ] as const).map(([key, label, min, max]) => <label key={key} className="text-xs font-medium text-slate-600">{label} · {heroPhotoStyle[key]} px<input type="range" min={min} max={max} value={heroPhotoStyle[key]} onChange={(event) => setHeroPhotoStyle((old) => ({ ...old, [key]: Number(event.target.value) }))} className="mt-1 block w-full accent-brand-600" /></label>)}
+                </div>
+                <div className="flex flex-wrap gap-4 text-xs text-slate-700">
+                  <label><input type="checkbox" checked={heroPhotoStyle.headlineBold} onChange={(event) => setHeroPhotoStyle((old) => ({ ...old, headlineBold: event.target.checked }))} /> Bold headline</label>
+                  <label><input type="checkbox" checked={heroPhotoStyle.headlineItalic} onChange={(event) => setHeroPhotoStyle((old) => ({ ...old, headlineItalic: event.target.checked }))} /> Italic headline</label>
+                </div>
+                <label className="block text-xs font-medium text-slate-600">Gradient direction
+                  <select value={heroPhotoStyle.overlayDirection} onChange={(event) => setHeroPhotoStyle((old) => ({ ...old, overlayDirection: event.target.value as HeroPhotoStyle["overlayDirection"] }))} className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-sm"><option value="auto">Automatic (toward text)</option><option value="left">Toward left</option><option value="right">Toward right</option><option value="up">Toward top</option><option value="down">Toward bottom</option></select>
+                </label>
+                <div className="grid grid-cols-3 gap-3">
+                  {([ ["overlayStart", "Start"], ["overlayMiddle", "Middle"], ["overlayEnd", "End"] ] as const).map(([key, label]) => <label key={key} className="text-xs font-medium text-slate-600">{label} opacity · {heroPhotoStyle[key]}%<input type="range" min="0" max="100" value={heroPhotoStyle[key]} onChange={(event) => setHeroPhotoStyle((old) => ({ ...old, [key]: Number(event.target.value) }))} className="mt-1 block w-full accent-brand-600" /></label>)}
+                </div>
+                <p className="text-[11px] text-slate-500">Set all three opacity values to 0% to remove the overlay.</p>
+              </div>
 
               <div className="rounded-lg border border-slate-200 p-3">
                 <label className="flex items-center gap-2 text-sm font-medium text-slate-700">
