@@ -620,9 +620,10 @@ export function NewsletterAutomation() {
     }
   }, [exporting, high, low, setHistory, settings]);
 
-  const downloadHistoryEntry = useCallback(async (entry: NewsletterHistory) => {
+  const downloadHistoryEntry = useCallback(async (entry: NewsletterHistory, format: NewsletterExportFormat) => {
     try {
-      await downloadNewsletterFile(entry.high, entry.low, entry.exportName, entry.exportFormat ?? "xlsx", entry.theme, entry.newsletterDate);
+      const baseName = entry.exportName.replace(/\.(xlsx|pdf|docx)$/i, "") || `newsletter-products-${entry.newsletterDate}-${safeFilePart(entry.theme)}`;
+      await downloadNewsletterFile(entry.high, entry.low, `${baseName}.${format}`, format, entry.theme, entry.newsletterDate);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "The saved file could not be recreated.");
     }
@@ -748,11 +749,33 @@ export function NewsletterAutomation() {
 
         <Card>
           <CardHeader title={`Newsletter history · ${history.length}`} description="History is saved in this browser only. Deleting history does not reset the no-repeat product list." action={history.length ? <Button variant="danger" onClick={clearHistory}>Clear history</Button> : undefined} />
-          {history.length ? <div className="divide-y divide-slate-100">{history.map((entry) => <div key={entry.id} className="flex flex-wrap items-center justify-between gap-3 px-5 py-3"><div><div className="text-sm font-medium text-slate-800">{entry.newsletterDate} · {entry.theme || "Unthemed campaign"}</div><div className="mt-0.5 text-xs text-slate-500">{entry.high.length} high · {entry.low.length} low · ${entry.thresholdUsd} threshold · {new Date(entry.createdAt).toLocaleString()}</div><div className="mt-0.5 text-[11px] text-slate-400">{entry.exportName}</div></div><div className="flex gap-2"><Button variant="secondary" onClick={() => void downloadHistoryEntry(entry)}>Download again · {(entry.exportFormat ?? "xlsx").toUpperCase()}</Button><Button variant="danger" onClick={() => deleteHistoryEntry(entry.id)}>Delete</Button></div></div>)}</div> : <p className="px-5 py-5 text-sm text-slate-500">No saved newsletters in history. New generations are still tracked separately to prevent repeats.</p>}
+          {history.length ? <div className="divide-y divide-slate-100">{history.map((entry) => <div key={entry.id} className="flex flex-wrap items-center justify-between gap-3 px-5 py-3"><div><div className="text-sm font-medium text-slate-800">{entry.newsletterDate} · {entry.theme || "Unthemed campaign"}</div><div className="mt-0.5 text-xs text-slate-500">{entry.high.length} high · {entry.low.length} low · ${entry.thresholdUsd} threshold · {new Date(entry.createdAt).toLocaleString()}</div><div className="mt-0.5 text-[11px] text-slate-400">{entry.exportName}</div></div><HistoryDownload entry={entry} onDownload={downloadHistoryEntry} onDelete={deleteHistoryEntry} /></div>)}</div> : <p className="px-5 py-5 text-sm text-slate-500">No saved newsletters in history. New generations are still tracked separately to prevent repeats.</p>}
         </Card>
       </div>
     </>
   );
+}
+
+function HistoryDownload({ entry, onDownload, onDelete }: {
+  entry: NewsletterHistory;
+  onDownload: (entry: NewsletterHistory, format: NewsletterExportFormat) => Promise<void>;
+  onDelete: (id: string) => void;
+}) {
+  const [format, setFormat] = useState<NewsletterExportFormat>(entry.exportFormat ?? "xlsx");
+  const [busy, setBusy] = useState(false);
+  const download = async () => {
+    setBusy(true);
+    try { await onDownload(entry, format); } finally { setBusy(false); }
+  };
+  return <div className="flex flex-wrap items-end gap-2">
+    <label className="text-xs font-medium text-slate-600">Download format
+      <select aria-label={`Download format for ${entry.newsletterDate} ${entry.theme || "newsletter"}`} value={format} onChange={(event) => setFormat(event.target.value as NewsletterExportFormat)} disabled={busy} className="mt-1 block rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-700">
+        <option value="pdf">PDF (.pdf)</option><option value="xlsx">Excel (.xlsx)</option><option value="docx">Word (.docx)</option>
+      </select>
+    </label>
+    <Button variant="secondary" disabled={busy} onClick={() => void download()}>{busy ? "Preparing…" : "Download again"}</Button>
+    <Button variant="danger" disabled={busy} onClick={() => onDelete(entry.id)}>Delete</Button>
+  </div>;
 }
 
 function NewsletterList({ title, subtitle, pairs, segment, onUpdate, replacementOptions, onReplace }: {
